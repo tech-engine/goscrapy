@@ -403,5 +403,18 @@ You can also pass a custom implementation of the `core.ILogger` interface using 
 	<img src="https://mangoproxy.com/assetsfile/images/logomango.webp" width="200">
 </a>
 
+## Our Platform (New) 🚀🚀🚀
+
+Build & Deploy Serverless polyglot workflows in **TypeScript** | **Python** | **Golang** like a PRO without worrying about servers, queues, webhooks, etc.
+
+*Turn the scripts behind your reports and syncs into workflows, deployed from GitHub.*
+
+<p align="center">
+    <a href="https://dagflows.com/">
+    	<img src="./docs/assets/dagflows.jpg" width="500">
+    </a>
+</p>
+
+
 ## Get in touch
 [Join our Discord Community](https://discord.gg/FPvxETjYPH)
