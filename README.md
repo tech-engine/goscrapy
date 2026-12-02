@@ -40,6 +40,18 @@ Instead of manually orchestrating retries, cookie isolation, or database handoff
       <b>GOSCRAPY2X</b> - 2X traffic for Black Friday
     </td>
   </tr>
+  <tr>
+    <td width="200" valign="middle" align="center">
+      <a href="https://byteful.com/?utm_source=github&utm_medium=github-sponsor&utm_campaign=goscrapy_github_sponsorship" target="_blank" title="Byteful supplies ethical residential, mobile, ISP, and datacenter proxies, plus scraping and AI automation tools.">
+        <img src="./docs/assets/byteful.svg" width="200">
+      </a>
+    </td>
+    <td valign="middle">
+      <a href="https://byteful.com/?utm_source=github&utm_medium=github-sponsor&utm_campaign=goscrapy_github_sponsorship" target="_blank"><b>Byteful</b></a>: Byteful supplies ethical residential, mobile, ISP, and datacenter proxies, plus scraping and AI automation tools.
+      Special codes for GoScrapy users:
+      <b>GOSCRAPY10</b> - 10% off residential proxies.
+    </td>
+  </tr>
 </table>
 
 
@@ -356,10 +368,6 @@ func (s *Spider) Close(ctx context.Context) {
 <p align="center">
   <img width="600" src="./assets/demo.gif">
 </p>
-
-
-## Wiki
-Please follow the [official Wiki](https://github.com/tech-engine/goscrapy/wiki) docs for complete details on creating custom pipelines, middlewares, and using the robust selector engine.
 
 ## Status Note
 
