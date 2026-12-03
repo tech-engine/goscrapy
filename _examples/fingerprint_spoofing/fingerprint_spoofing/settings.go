@@ -71,10 +71,11 @@ var azureTLSOpts = &middlewares.AzureTLSOptions{
 
 // Middlewares here
 // Executed in reverse order from bottom to top.
+// AzureTLS must stay first as it doesn't call the next middleware
 var MIDDLEWARES = []middlewaremanager.Middleware{
+	middlewares.AzureTLS(azureTLSOpts),
 	middlewares.Retry(),
 	// middlewares.MultiCookieJar, // disable when using azureTLS as azureTLS handles cookie management
-	middlewares.AzureTLS(azureTLSOpts),
 	middlewares.DupeFilter(),
 }
 
