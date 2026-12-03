@@ -1,6 +1,7 @@
 package middlewares
 
 import (
+	"io"
 	"net/http"
 	"os"
 	"slices"
@@ -12,6 +13,9 @@ import (
 )
 
 const MIDDLEWARE_HTTP_RETRY_MAX_RETRIES = 3
+
+// same default as the worker pool drain limit
+const retryMaxDrainBytes = 32 * 1024
 
 var MIDDLEWARE_HTTP_RETRY_CODES = []uint16{500, 502, 503, 504, 522, 524, 408, 429}
 
@@ -132,11 +136,18 @@ func Retry(opts ...RetryOpts) func(http.RoundTripper) http.RoundTripper {
 					break
 				}
 
+				// response won't be returned, release it so the next attempt can reuse the connection
+				if i+1 < retries {
+					discardResponse(resp)
+					resp = nil
+				}
+
 				select {
 				case <-timer.C:
 					// calculate next delay
 					timer.Reset(time.Duration(int64(1)<<i) * retryOpts.BaseDelay)
 				case <-req.Context().Done():
+					discardResponse(resp)
 					return nil, req.Context().Err()
 				}
 			}
@@ -151,4 +162,16 @@ func Retry(opts ...RetryOpts) func(http.RoundTripper) http.RoundTripper {
 			return resp, err
 		})
 	}
+}
+
+// discardResponse drains up to retryMaxDrainBytes and closes the body so the connection can be reused
+func discardResponse(resp *http.Response) {
+	if resp == nil || resp.Body == nil {
+		return
+	}
+	// skip drain if body is known to exceed the limit, the connection is dropped anyway
+	if resp.ContentLength == -1 || resp.ContentLength <= retryMaxDrainBytes {
+		io.Copy(io.Discard, io.LimitReader(resp.Body, retryMaxDrainBytes))
+	}
+	resp.Body.Close()
 }

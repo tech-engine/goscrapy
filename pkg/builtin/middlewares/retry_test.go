@@ -1,12 +1,57 @@
 package middlewares
 
 import (
+	"context"
+	"io"
+	"net"
 	"net/http"
 	"net/http/httptest"
+	"strings"
+	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/assert"
 )
+
+// retryTrackedBody records bytes read and whether it was closed
+type retryTrackedBody struct {
+	io.Reader
+	read   atomic.Int64
+	closed atomic.Bool
+}
+
+func (b *retryTrackedBody) Read(p []byte) (int, error) {
+	n, err := b.Reader.Read(p)
+	b.read.Add(int64(n))
+	return n, err
+}
+
+func (b *retryTrackedBody) Close() error {
+	b.closed.Store(true)
+	return nil
+}
+
+// retryStubTransport returns status with a tracked body for every request
+type retryStubTransport struct {
+	status      int
+	size        int // body size, small body if 0
+	bodies      []*retryTrackedBody
+	onRoundTrip func()
+}
+
+func (s *retryStubTransport) RoundTrip(req *http.Request) (*http.Response, error) {
+	data := "body"
+	if s.size > 0 {
+		data = strings.Repeat("x", s.size)
+	}
+	body := &retryTrackedBody{Reader: strings.NewReader(data)}
+	s.bodies = append(s.bodies, body)
+	if s.onRoundTrip != nil {
+		s.onRoundTrip()
+	}
+	return &http.Response{StatusCode: s.status, Body: body, ContentLength: int64(len(data)), Request: req}, nil
+}
 
 func retry500Handler(w http.ResponseWriter, r *http.Request) {
 	w.WriteHeader(http.StatusInternalServerError)
@@ -112,4 +157,109 @@ func TestRetryWithHttpCodes(t *testing.T) {
 
 	assert.Equal(t, expectedRetryCnt, actualRetryCnt)
 	testServer.Close()
+}
+
+func TestRetryClosesDiscardedBodies(t *testing.T) {
+	stub := &retryStubTransport{status: http.StatusServiceUnavailable}
+	rt := Retry(RetryOpts{
+		MaxRetries: 3,
+		Codes:      []uint16{http.StatusServiceUnavailable},
+		BaseDelay:  time.Millisecond,
+	})(stub)
+
+	req, err := http.NewRequest("GET", "http://example.com", nil)
+	assert.Nil(t, err, "error creating http request")
+
+	resp, err := rt.RoundTrip(req)
+
+	assert.Nil(t, err, "error making request")
+	assert.Len(t, stub.bodies, 4, "expected 1 attempt + 3 retries")
+
+	for i, body := range stub.bodies[:3] {
+		assert.True(t, body.closed.Load(), "discarded body %d must be closed", i)
+		assert.EqualValues(t, 4, body.read.Load(), "discarded body %d must be drained", i)
+	}
+
+	// final response belongs to the caller, must stay open
+	assert.Same(t, stub.bodies[3], resp.Body)
+	assert.False(t, stub.bodies[3].closed.Load(), "returned body must not be closed")
+}
+
+func TestRetryClosesBodyOnContextCancel(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+
+	// cancel after the first response so retry exits during backoff
+	stub := &retryStubTransport{status: http.StatusServiceUnavailable, onRoundTrip: cancel}
+	rt := Retry(RetryOpts{
+		MaxRetries: 3,
+		Codes:      []uint16{http.StatusServiceUnavailable},
+		BaseDelay:  time.Hour,
+	})(stub)
+
+	req, err := http.NewRequestWithContext(ctx, "GET", "http://example.com", nil)
+	assert.Nil(t, err, "error creating http request")
+
+	resp, err := rt.RoundTrip(req)
+
+	assert.Nil(t, resp)
+	assert.ErrorIs(t, err, context.Canceled)
+	assert.Len(t, stub.bodies, 1)
+	assert.True(t, stub.bodies[0].closed.Load(), "body must be closed when retry gives up on cancel")
+}
+
+func TestRetrySkipsDrainOfLargeBody(t *testing.T) {
+	stub := &retryStubTransport{status: http.StatusServiceUnavailable, size: retryMaxDrainBytes + 1}
+	rt := Retry(RetryOpts{
+		MaxRetries: 1,
+		Codes:      []uint16{http.StatusServiceUnavailable},
+		BaseDelay:  time.Millisecond,
+	})(stub)
+
+	req, err := http.NewRequest("GET", "http://example.com", nil)
+	assert.Nil(t, err, "error creating http request")
+
+	resp, err := rt.RoundTrip(req)
+
+	assert.Nil(t, err, "error making request")
+	assert.Len(t, stub.bodies, 2)
+	assert.True(t, stub.bodies[0].closed.Load(), "discarded body must be closed")
+	assert.Zero(t, stub.bodies[0].read.Load(), "body larger than the drain limit must not be read")
+	assert.Same(t, stub.bodies[1], resp.Body)
+}
+
+func TestRetryReusesConnection(t *testing.T) {
+	var newConns atomic.Int32
+
+	testServer := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusServiceUnavailable)
+		io.WriteString(w, strings.Repeat("x", 1024))
+	}))
+	testServer.Config.ConnState = func(_ net.Conn, state http.ConnState) {
+		if state == http.StateNew {
+			newConns.Add(1)
+		}
+	}
+	testServer.Start()
+	defer testServer.Close()
+
+	transport := http.DefaultTransport.(*http.Transport).Clone()
+	defer transport.CloseIdleConnections()
+
+	client := &http.Client{
+		Transport: Retry(RetryOpts{
+			MaxRetries: 3,
+			Codes:      []uint16{http.StatusServiceUnavailable},
+			BaseDelay:  time.Millisecond,
+		})(transport),
+	}
+
+	resp, err := client.Get(testServer.URL)
+
+	assert.Nil(t, err, "error making request")
+
+	io.Copy(io.Discard, resp.Body)
+	resp.Body.Close()
+
+	assert.Equal(t, int32(1), newConns.Load(), "retries should reuse the same connection")
 }
