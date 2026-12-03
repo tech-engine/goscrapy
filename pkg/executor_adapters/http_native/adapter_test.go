@@ -2,6 +2,7 @@ package httpnative
 
 import (
 	"context"
+	"errors"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -27,6 +28,13 @@ var testServer = httptest.NewServer(handler())
 type testResponseWriter struct {
 	statuscode int
 	body       io.ReadCloser
+	request    *http.Request
+}
+
+type roundTripFunc func(*http.Request) (*http.Response, error)
+
+func (f roundTripFunc) RoundTrip(req *http.Request) (*http.Response, error) {
+	return f(req)
 }
 
 func (r *testResponseWriter) WriteHeader(h http.Header) {
@@ -44,6 +52,7 @@ func (r *testResponseWriter) WriteCookies(c []*http.Cookie) {
 }
 
 func (r *testResponseWriter) WriteRequest(req *http.Request) {
+	r.request = req
 }
 
 func (r *testResponseWriter) WriteMeta(m *fsmap.FixedSizeMap[string, any]) {
@@ -160,4 +169,43 @@ func TestAdapterRequestCtx(t *testing.T) {
 	err = adapter.Do(resp, req)
 
 	assert.ErrorIs(t, err, context.DeadlineExceeded)
+}
+
+func TestAdapterWrapsError(t *testing.T) {
+	errTransport := errors.New("transport failed")
+
+	adapter, err := NewAdapter(&Config{Client: &http.Client{
+		Transport: roundTripFunc(func(*http.Request) (*http.Response, error) {
+			return nil, errTransport
+		}),
+	}})
+	require.NoError(t, err)
+
+	req, err := http.NewRequest("GET", testServer.URL, nil)
+	require.NoError(t, err)
+
+	err = adapter.Do(&testResponseWriter{}, req)
+
+	assert.ErrorIs(t, err, errTransport)
+}
+
+func TestAdapterWritesFinalRequest(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/old" {
+			http.Redirect(w, r, "/new", http.StatusFound)
+		}
+	}))
+	defer server.Close()
+
+	adapter, err := NewAdapter(nil)
+	require.NoError(t, err)
+
+	req, err := http.NewRequest("GET", server.URL+"/old", nil)
+	require.NoError(t, err)
+
+	resp := &testResponseWriter{}
+	require.NoError(t, adapter.Do(resp, req))
+	defer resp.body.Close()
+
+	assert.Equal(t, "/new", resp.request.URL.Path)
 }
