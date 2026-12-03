@@ -37,10 +37,15 @@ type retryStubTransport struct {
 	status      int
 	size        int // body size, small body if 0
 	bodies      []*retryTrackedBody
+	sent        []string
 	onRoundTrip func()
 }
 
 func (s *retryStubTransport) RoundTrip(req *http.Request) (*http.Response, error) {
+	if req.Body != nil {
+		b, _ := io.ReadAll(req.Body)
+		s.sent = append(s.sent, string(b))
+	}
 	data := "body"
 	if s.size > 0 {
 		data = strings.Repeat("x", s.size)
@@ -226,6 +231,41 @@ func TestRetrySkipsDrainOfLargeBody(t *testing.T) {
 	assert.True(t, stub.bodies[0].closed.Load(), "discarded body must be closed")
 	assert.Zero(t, stub.bodies[0].read.Load(), "body larger than the drain limit must not be read")
 	assert.Same(t, stub.bodies[1], resp.Body)
+}
+
+func TestRetryReplaysBody(t *testing.T) {
+	stub := &retryStubTransport{status: http.StatusServiceUnavailable}
+	rt := Retry(RetryOpts{
+		MaxRetries: 2,
+		Codes:      []uint16{http.StatusServiceUnavailable},
+		BaseDelay:  time.Millisecond,
+	})(stub)
+
+	req, err := http.NewRequest("POST", "http://example.com", strings.NewReader(`{"page":1}`))
+	assert.Nil(t, err, "error creating http request")
+
+	_, err = rt.RoundTrip(req)
+
+	assert.Nil(t, err, "error making request")
+	assert.Equal(t, []string{`{"page":1}`, `{"page":1}`, `{"page":1}`}, stub.sent)
+}
+
+func TestRetrySendsNonReplayableBodyOnce(t *testing.T) {
+	stub := &retryStubTransport{status: http.StatusServiceUnavailable}
+	rt := Retry(RetryOpts{
+		MaxRetries: 3,
+		Codes:      []uint16{http.StatusServiceUnavailable},
+		BaseDelay:  time.Millisecond,
+	})(stub)
+
+	req, err := http.NewRequest("POST", "http://example.com", io.NopCloser(strings.NewReader("payload")))
+	assert.Nil(t, err, "error creating http request")
+
+	resp, err := rt.RoundTrip(req)
+
+	assert.Nil(t, err, "error making request")
+	assert.Len(t, stub.bodies, 1)
+	assert.Equal(t, http.StatusServiceUnavailable, resp.StatusCode)
 }
 
 func TestRetryReusesConnection(t *testing.T) {

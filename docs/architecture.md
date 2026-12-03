@@ -49,10 +49,10 @@ flowchart LR
 
 1.  **Spider**: Your custom logic defining requests and parsing. Automatically discovered via reflection.
 2.  **Engine**: The central orchestrator utilizing a **Signal Bus** for event-driven coordination.
-3.  **Scheduler**: Manages the priority queue of pending requests.
+3.  **Scheduler**: Manages the FIFO queue of pending requests.
 4.  **Worker Pool**: A dynamic pool of workers that execute requests concurrently.
 5.  **HTTP Adapter**: The network layer that performs the actual data fetching (e.g., standard HTTP, TLS spoofing).
-6.  **Middlewares**: Pluggable hooks for modifying requests/responses (retries, cookies, stats).
+6.  **Middlewares**: Pluggable hooks for modifying requests/responses (retries, cookies, stats). They wrap each other in list order, so the last one in the list sees the request first. A middleware that sends the request itself, such as AzureTLS, never calls the next one, so it must be listed first.
 7.  **Pipeline Manager**: Processes and exports items yielded by the spider.
 
 ## Signal-Driven Lifecycle

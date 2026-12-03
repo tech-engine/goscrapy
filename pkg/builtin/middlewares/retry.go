@@ -109,11 +109,26 @@ func Retry(opts ...RetryOpts) func(http.RoundTripper) http.RoundTripper {
 				req.Header.Del("X-Goscrapy-Middleware-Max-Retry")
 			}
 
+			// a body that can't be read again is sent once
+			if req.Body != nil && req.Body != http.NoBody && req.GetBody == nil {
+				retries = 0
+			}
+
 			retries += 1
 
 			timer := time.NewTimer(retryOpts.BaseDelay)
 
 			for i = 0; i < retries; i++ {
+				if i > 0 && req.GetBody != nil {
+					body, err := req.GetBody()
+					if err != nil {
+						return nil, err
+					}
+					rewound := *req
+					rewound.Body = body
+					req = &rewound
+				}
+
 				resp, err = next.RoundTrip(req)
 
 				// call retry callback, if present

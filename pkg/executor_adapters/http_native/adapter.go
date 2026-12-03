@@ -1,6 +1,7 @@
 package httpnative
 
 import (
+	"cmp"
 	"fmt"
 	"net/http"
 	"time"
@@ -50,11 +51,12 @@ func (a *httpAdapter) Do(res core.IResponseWriter, req *http.Request) error {
 		if ctxErr := req.Context().Err(); ctxErr != nil {
 			return ctxErr
 		}
-		return fmt.Errorf("HTTP error: %v", err)
+		return fmt.Errorf("HTTP error: %w", err)
 	}
 
 	a.logger.Debugf("Response received: %d %s", source.StatusCode, req.URL.String())
-	res.WriteRequest(req)
+	// source.Request is the last request sent, after any redirects
+	res.WriteRequest(cmp.Or(source.Request, req))
 	HTTPRequestAdapterResponse(res, source)
 	return nil
 }
