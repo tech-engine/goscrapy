@@ -1,7 +1,10 @@
 package executor
 
 import (
+	"bytes"
 	"context"
+	"fmt"
+	"io"
 	"net/http"
 
 	"github.com/tech-engine/goscrapy/pkg/core"
@@ -52,7 +55,18 @@ func (e *Executor) Execute(req *core.Request, res core.IResponseWriter) error {
 		method = req.Method_
 	}
 
-	request, err := http.NewRequestWithContext(ctx, method, req.URL.String(), req.Body_)
+	// buffered so net/http sets GetBody and ContentLength
+	var body io.Reader
+	if req.Body_ != nil {
+		b, err := io.ReadAll(req.Body_)
+		req.Body_.Close()
+		if err != nil {
+			return fmt.Errorf("executor: failed to read request body: %w", err)
+		}
+		body = bytes.NewReader(b)
+	}
+
+	request, err := http.NewRequestWithContext(ctx, method, req.URL.String(), body)
 	if err != nil {
 		return err
 	}

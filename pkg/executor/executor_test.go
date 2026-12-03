@@ -93,3 +93,29 @@ func TestExecutor_Execute(t *testing.T) {
 
 	mockAdapter.AssertExpectations(t)
 }
+
+func TestExecutor_ExecuteReplayableBody(t *testing.T) {
+	mockAdapter := new(MockExecutorAdapter)
+	exec, err := New(&Config{Adapter: mockAdapter})
+	require.NoError(t, err)
+
+	u, _ := url.Parse("http://localhost")
+	req := (&core.Request{URL: u}).Method("POST").Body(`{"page":1}`)
+
+	mockAdapter.On("Do", mock.Anything, mock.MatchedBy(func(req *http.Request) bool {
+		if req.ContentLength != 10 || req.GetBody == nil {
+			return false
+		}
+		body, err := req.GetBody()
+		if err != nil {
+			return false
+		}
+		b, _ := io.ReadAll(body)
+		return string(b) == `{"page":1}`
+	})).Return(nil)
+
+	err = exec.Execute(req, new(MockResponseWriter))
+	assert.NoError(t, err)
+
+	mockAdapter.AssertExpectations(t)
+}
