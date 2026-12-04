@@ -180,11 +180,11 @@ func (e *Engine[OUT]) Start(ctx context.Context) error {
 					continue
 				}
 
-				e.activeCount.Add(1)
 				if err := e.workerPool.Submit(gCtx, req, cbName, handle); err != nil {
 					if !errors.Is(err, context.Canceled) && !errors.Is(err, context.DeadlineExceeded) {
 						e.logger.Errorf("failed to submit task: %v", err)
 					}
+					// counted in Schedule
 					e.activeCount.Add(-1)
 					e.scheduler.Nack(handle)
 				}
