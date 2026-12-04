@@ -29,8 +29,22 @@ jobs:
         with:
           go-version: ${{ matrix.go-version }}
 
+      - name: Vet
+        run: go vet ./...
+
+      - name: Check formatting
+        run: |
+          files=$(gofmt -l $(git ls-files '*.go' ':!:_examples'))
+          if [ -n "$files" ]; then echo "$files"; exit 1; fi
+
       - name: Run tests
         run: go test -race -v ./...
+
+      - name: Vet examples against local code
+        run: |
+          for d in _examples/*/; do
+            (cd "$d" && go work init . ../.. && go vet ./...) || exit 1
+          done
 
   notify:
     name: Notify Discord

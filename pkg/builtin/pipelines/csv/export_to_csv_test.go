@@ -8,9 +8,9 @@ import (
 	"sync"
 	"testing"
 
-	"github.com/tech-engine/goscrapy/pkg/builtin/pipelines/testutils"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"github.com/tech-engine/goscrapy/pkg/builtin/pipelines/testutils"
 )
 
 func TestExport2CSV(t *testing.T) {

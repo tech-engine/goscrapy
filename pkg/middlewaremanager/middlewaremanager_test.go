@@ -45,7 +45,7 @@ func TestMiddlewareManager_Add(t *testing.T) {
 	// If httpClient.Transport was nil, our middleware handled it by returning Teapot
 	req, _ := http.NewRequest("GET", ts.URL, nil)
 	res, err := httpClient.Do(req)
-	
+
 	assert.NoError(t, err)
 	assert.Equal(t, http.StatusTeapot, res.StatusCode)
 	assert.Equal(t, "middleware", req.Header.Get("X-Test")) // This works locally because Teapot is returned before Do clones/dispatches
@@ -53,7 +53,7 @@ func TestMiddlewareManager_Add(t *testing.T) {
 	// Now try with a real base transport
 	httpClient.Transport = ts.Client().Transport
 	mm.Add(middleware)
-	
+
 	req2, _ := http.NewRequest("GET", ts.URL, nil)
 	res2, err := httpClient.Do(req2)
 

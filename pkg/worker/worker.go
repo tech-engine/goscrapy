@@ -66,7 +66,7 @@ func (w *Worker) Start(ctx context.Context) error {
 			w.logger.Debugf("worker id: %d context cancelled", w.ID)
 			return workerLocalCtx.Err()
 		}
-		
+
 		if task == nil {
 			// poision signal
 			w.logger.Debugf("got poision signal, killing worker id: %d", w.ID)

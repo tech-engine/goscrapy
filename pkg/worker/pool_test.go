@@ -195,4 +195,3 @@ func TestPool_Metrics(t *testing.T) {
 	assert.Equal(t, uint64(5), snap.TasksSubmitted)
 	assert.Equal(t, uint64(2), snap.TasksDropped)
 }
-

@@ -27,8 +27,6 @@ type ICoreSpider[OUT any] interface {
 	Wait(...bool) error
 }
 
-
-
 type IMiddlewareManager interface {
 	HTTPClient() *http.Client
 	Add(...middlewaremanager.Middleware)

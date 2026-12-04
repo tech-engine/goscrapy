@@ -155,8 +155,6 @@ func (s *StatsCollector) AddSample(metric string, d time.Duration) {
 	}
 }
 
-
-
 func (s *StatsCollector) Name() string {
 	return "http"
 }
@@ -181,8 +179,6 @@ func (s *StatsCollector) Snapshot() ts.ComponentSnapshot {
 		snap.StatusCodes[key.(int)] = value.(*atomic.Uint64).Load()
 		return true
 	})
-
-
 
 	// calculate averages from running sums
 	totalTLSCount := s.tlsCount.Load()

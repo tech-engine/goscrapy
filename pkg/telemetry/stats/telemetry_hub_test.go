@@ -51,7 +51,7 @@ func TestHub_Broadcast(t *testing.T) {
 	h.AddObserver(mockObserver)
 
 	ctx, cancel := context.WithCancel(context.Background())
-	
+
 	go func() {
 		err := h.Start(ctx)
 		if err != nil && err != context.Canceled {

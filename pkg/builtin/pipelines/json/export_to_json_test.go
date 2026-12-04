@@ -9,9 +9,9 @@ import (
 	"sync"
 	"testing"
 
-	"github.com/tech-engine/goscrapy/pkg/builtin/pipelines/testutils"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"github.com/tech-engine/goscrapy/pkg/builtin/pipelines/testutils"
 )
 
 func TestExport2JSON(t *testing.T) {
@@ -74,7 +74,7 @@ func TestExport2JSON_Concurrent(t *testing.T) {
 	// Verify all items are present and valid JSON
 	f, _ = os.Open(f.Name())
 	defer f.Close()
-	
+
 	scanner := bufio.NewScanner(f)
 	count := 0
 	for scanner.Scan() {

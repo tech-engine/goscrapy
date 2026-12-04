@@ -128,13 +128,13 @@ func (m model) View() string {
 	uptimeHeight := lipgloss.Height(uptime)
 	panelsHeight := lipgloss.Height(panels)
 	footerHeight := lipgloss.Height(footer)
-	
+
 	// total lines taken by non-log components including JoinVertical newlines
-	fixedLines := headerHeight + uptimeHeight + panelsHeight + footerHeight + 4 
+	fixedLines := headerHeight + uptimeHeight + panelsHeight + footerHeight + 4
 	available := m.height - fixedLines - 1
 
 	if available < 3 {
-		available = 3 
+		available = 3
 	}
 
 	// effective height for logs inside the border

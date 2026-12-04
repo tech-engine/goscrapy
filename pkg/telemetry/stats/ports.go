@@ -11,8 +11,6 @@ type IStatsRecorder interface {
 	AddSample(metric string, d time.Duration)
 }
 
-
-
 // Represents a generic interface for individual components to return their state.
 type ComponentSnapshot any
 
