@@ -1,6 +1,7 @@
 package core
 
 import (
+	"encoding/json"
 	"errors"
 	"io"
 	"strconv"
@@ -43,4 +44,16 @@ func TestRequestMetaKeepsAllKeys(t *testing.T) {
 	}
 
 	assert.Len(t, req.Meta_, 30)
+}
+
+func TestRequestJSONKeepsMaxRetries(t *testing.T) {
+	req := (&Request{}).Url("http://example.com").MaxRetries(0)
+
+	data, err := json.Marshal(req)
+	require.NoError(t, err)
+
+	var got Request
+	require.NoError(t, json.Unmarshal(data, &got))
+	require.NotNil(t, got.MaxRetries_)
+	assert.Equal(t, uint8(0), *got.MaxRetries_)
 }

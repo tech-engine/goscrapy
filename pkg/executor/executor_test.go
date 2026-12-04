@@ -76,6 +76,7 @@ func TestExecutor_Execute(t *testing.T) {
 		Method_:      "POST",
 		Header_:      header,
 		CookieJarKey: "session1",
+		MaxRetries_:  new(uint8(5)),
 	}
 
 	mockRes := new(MockResponseWriter)
@@ -84,7 +85,8 @@ func TestExecutor_Execute(t *testing.T) {
 		return req.Method == "POST" &&
 			req.URL.String() == "http://localhost" &&
 			req.Header.Get("User-Agent") == "test" &&
-			core.ExtractCtxValue(req.Context(), "GOSCookieJarKey") == "session1"
+			core.ExtractCtxValue(req.Context(), "GOSCookieJarKey") == "session1" &&
+			core.ExtractCtxValue(req.Context(), "GOSMaxRetries") == uint8(5)
 	})).Return(nil)
 
 	err = exec.Execute(req, mockRes)

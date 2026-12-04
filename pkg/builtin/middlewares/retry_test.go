@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/stretchr/testify/assert"
+	"github.com/tech-engine/goscrapy/pkg/core"
 )
 
 // retryTrackedBody records bytes read and whether it was closed
@@ -248,6 +249,24 @@ func TestRetryReplaysBody(t *testing.T) {
 
 	assert.Nil(t, err, "error making request")
 	assert.Equal(t, []string{`{"page":1}`, `{"page":1}`, `{"page":1}`}, stub.sent)
+}
+
+func TestRetryPerRequestMaxRetries(t *testing.T) {
+	stub := &retryStubTransport{status: http.StatusServiceUnavailable}
+	rt := Retry(RetryOpts{
+		MaxRetries: 3,
+		Codes:      []uint16{http.StatusServiceUnavailable},
+		BaseDelay:  time.Millisecond,
+	})(stub)
+
+	ctx := core.InjectCtxValue(context.Background(), "GOSMaxRetries", uint8(1))
+	req, err := http.NewRequestWithContext(ctx, "GET", "http://example.com", nil)
+	assert.Nil(t, err, "error creating http request")
+
+	_, err = rt.RoundTrip(req)
+
+	assert.Nil(t, err, "error making request")
+	assert.Len(t, stub.bodies, 2)
 }
 
 func TestRetrySendsNonReplayableBodyOnce(t *testing.T) {

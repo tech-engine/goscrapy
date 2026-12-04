@@ -22,6 +22,7 @@ type Request struct {
 	Header_      http.Header
 	Meta_        map[string]any
 	CookieJarKey string
+	MaxRetries_  *uint8
 }
 
 func (r *Request) Context(ctx context.Context) *Request {
@@ -100,6 +101,12 @@ func (r *Request) CookieJar(key string) *Request {
 	return r
 }
 
+// MaxRetries overrides the Retry middleware max retries for this request
+func (r *Request) MaxRetries(n uint8) *Request {
+	r.MaxRetries_ = new(n)
+	return r
+}
+
 // Meta sets a value in the request metadata map. It initializes the map if it's nil.
 func (r *Request) Meta(key string, val any) *Request {
 	if r.Meta_ == nil {
@@ -125,6 +132,10 @@ func (r *Request) Clone() *Request {
 
 	if r.Header_ != nil {
 		nr.Header_ = r.Header_.Clone()
+	}
+
+	if r.MaxRetries_ != nil {
+		nr.MaxRetries_ = new(*r.MaxRetries_)
 	}
 
 	// body is a stream, so each request gets its own copy
@@ -155,6 +166,7 @@ type requestData struct {
 	Header       map[string][]string `json:"header,omitempty"`
 	Meta         map[string]any      `json:"meta,omitempty"`
 	CookieJarKey string              `json:"cookie_jar_key,omitempty"`
+	MaxRetries   *uint8              `json:"max_retries,omitempty"`
 }
 
 // It safely reads and reconstructs the Request Body to prevent draining it during serialization.
@@ -164,6 +176,7 @@ func (r *Request) MarshalJSON() ([]byte, error) {
 		Header:       r.Header_,
 		Meta:         r.Meta_,
 		CookieJarKey: r.CookieJarKey,
+		MaxRetries:   r.MaxRetries_,
 	}
 
 	if r.URL != nil {
@@ -193,6 +206,7 @@ func (r *Request) UnmarshalJSON(data []byte) error {
 	r.Method_ = rd.Method
 	r.Header_ = rd.Header
 	r.CookieJarKey = rd.CookieJarKey
+	r.MaxRetries_ = rd.MaxRetries
 
 	if rd.URL != "" {
 		u, err := url.Parse(rd.URL)

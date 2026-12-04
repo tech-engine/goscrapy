@@ -50,6 +50,10 @@ func (e *Executor) Execute(req *core.Request, res core.IResponseWriter) error {
 		ctx = core.InjectCtxValue(ctx, "GOSCookieJarKey", req.CookieJarKey)
 	}
 
+	if req.MaxRetries_ != nil {
+		ctx = core.InjectCtxValue(ctx, "GOSMaxRetries", *req.MaxRetries_)
+	}
+
 	method := "GET"
 	if req.Method_ != "" {
 		method = req.Method_
