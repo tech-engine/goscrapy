@@ -42,7 +42,7 @@ const MIDDLEWARE_HTTP_RETRY_CODES = ""
 // Default: 1s
 const MIDDLEWARE_HTTP_RETRY_BASE_DELAY = ""
 
-// Default: num of CPU * 30
+// Default: num of CPU * 8 (min 16)
 const AUTOSCALER_MAX_WORKERS = ""
 
 // Default: 24
