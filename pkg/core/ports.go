@@ -18,7 +18,6 @@ type IActivityTracker interface {
 
 type IRequestPool interface {
 	Acquire(context.Context) *Request
-	Release(*Request)
 }
 
 type IEngine[OUT any] interface {
