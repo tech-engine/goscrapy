@@ -53,6 +53,7 @@ type poolMetrics struct {
 	tasksDropped   atomic.Uint64
 	_pad3          [7]uint64
 }
+
 func (m *poolMetrics) recordSubmit() {
 	if m.enabled {
 		m.tasksSubmitted.Add(1)
@@ -299,7 +300,6 @@ func (p *workerPool) despawnWorker() {
 func (p *workerPool) Submit(ctx context.Context, req *core.Request, callbackName string, handle core.TaskHandle) (err error) {
 	var task *workTask
 
-
 	if !p.isActive.Load() {
 		return ErrPoolClosed
 	}
@@ -343,10 +343,10 @@ func (p *workerPool) ReleaseResult(res engine.IResult) {
 		if resp.body != nil {
 			bufPtr := discardBufPool.Get().(*[]byte)
 			buf := *bufPtr
-			
+
 			// limit reader prevents hang on large body
 			io.CopyBuffer(io.Discard, io.LimitReader(resp.body, p.maxDrainBytes), buf)
-			
+
 			discardBufPool.Put(bufPtr)
 			resp.body.Close()
 		}

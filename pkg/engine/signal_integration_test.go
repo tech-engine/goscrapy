@@ -13,16 +13,16 @@ import (
 )
 
 type signalSpider struct {
-	opened bool
-	idled  bool
-	closed bool
+	opened  bool
+	idled   bool
+	closed  bool
 	errored bool
 }
 
-func (s *signalSpider) Open(ctx context.Context)  { s.opened = true }
-func (s *signalSpider) Idle(ctx context.Context)  { s.idled = true }
-func (s *signalSpider) Close(ctx context.Context) { s.closed = true }
-func (s *signalSpider) Error(ctx context.Context, err error) { s.errored = true }
+func (s *signalSpider) Open(ctx context.Context)                          { s.opened = true }
+func (s *signalSpider) Idle(ctx context.Context)                          { s.idled = true }
+func (s *signalSpider) Close(ctx context.Context)                         { s.closed = true }
+func (s *signalSpider) Error(ctx context.Context, err error)              { s.errored = true }
 func (s *signalSpider) Parse(ctx context.Context, r core.IResponseReader) {}
 
 func TestEngine_SignalAutoDiscovery(t *testing.T) {
@@ -54,11 +54,11 @@ func TestEngine_SignalAutoDiscovery(t *testing.T) {
 
 func TestEngine_LifecycleSignals(t *testing.T) {
 	bus := signal.New[any]()
-	
+
 	startedCalled := false
 	stoppedCalled := false
-	closedCalled  := false
-	
+	closedCalled := false
+
 	bus.OnEngineStarted(func(ctx context.Context) {
 		startedCalled = true
 	})
@@ -113,9 +113,7 @@ func TestEngine_SpiderIdleSignal(t *testing.T) {
 
 	// Simulate work completion
 	eng.handleResult(context.Background(), &engineTestResult{})
-	
+
 	assert.Equal(t, int64(0), eng.ActiveCount())
 	assert.True(t, idleCalled, "SpiderIdle signal should have been emitted when count hit 0")
 }
-
-

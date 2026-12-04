@@ -115,4 +115,3 @@ func TestStats_DataAndTiming(t *testing.T) {
 
 	assert.Equal(t, uint64(len(body)), stats.totalBytes.Load())
 }
-

@@ -14,7 +14,7 @@ type result struct {
 	cancel       context.CancelFunc
 }
 
-func (r *result) Request() *core.Request        { return r.request }
+func (r *result) Request() *core.Request         { return r.request }
 func (r *result) Response() core.IResponseReader { return r.response }
 func (r *result) CallbackName() string           { return r.callbackName }
 func (r *result) TaskHandle() core.TaskHandle    { return r.taskHandle }
