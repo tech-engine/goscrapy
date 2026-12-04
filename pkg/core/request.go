@@ -109,13 +109,12 @@ func (r *Request) Meta(key string, val any) *Request {
 	return r
 }
 
-// Clone creates a copy of the request. The Body, Meta is shallow copied.
+// Clone creates a copy of the request. Meta is shallow copied.
 func (r *Request) Clone() *Request {
 	nr := &Request{
 		Ctx:          r.Ctx,
 		Method_:      r.Method_,
 		CookieJarKey: r.CookieJarKey,
-		Body_:        r.Body_,
 		Meta_:        maps.Clone(r.Meta_),
 	}
 
@@ -128,8 +127,26 @@ func (r *Request) Clone() *Request {
 		nr.Header_ = r.Header_.Clone()
 	}
 
+	// body is a stream, so each request gets its own copy
+	if r.Body_ != nil {
+		b, err := io.ReadAll(r.Body_)
+		r.Body_.Close()
+		if err != nil {
+			// read error surfaces when either request is sent
+			r.Body_ = io.NopCloser(errReader{err})
+			nr.Body_ = r.Body_
+		} else {
+			r.Body_ = io.NopCloser(bytes.NewReader(b))
+			nr.Body_ = io.NopCloser(bytes.NewReader(b))
+		}
+	}
+
 	return nr
 }
+
+type errReader struct{ err error }
+
+func (e errReader) Read([]byte) (int, error) { return 0, e.err }
 
 type requestData struct {
 	URL          string              `json:"url"`
