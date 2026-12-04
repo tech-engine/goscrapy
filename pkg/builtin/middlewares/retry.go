@@ -9,6 +9,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/tech-engine/goscrapy/pkg/core"
 	"github.com/tech-engine/goscrapy/pkg/middlewaremanager"
 )
 
@@ -100,13 +101,8 @@ func Retry(opts ...RetryOpts) func(http.RoundTripper) http.RoundTripper {
 				i       uint8
 			)
 
-			retryHeader := req.Header.Get("X-Goscrapy-Middleware-Max-Retry")
-
-			if retryHeader != "" {
-				if r, err := strconv.ParseUint(retryHeader, 10, 8); err == nil {
-					retries = uint8(r)
-				}
-				req.Header.Del("X-Goscrapy-Middleware-Max-Retry")
+			if r, ok := core.ExtractCtxValue(req.Context(), "GOSMaxRetries").(uint8); ok {
+				retries = r
 			}
 
 			// a body that can't be read again is sent once

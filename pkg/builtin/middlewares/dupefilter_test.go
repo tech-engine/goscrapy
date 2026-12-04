@@ -112,7 +112,7 @@ func TestDupeFilter(t *testing.T) {
 
 				resp, err := client.Do(req)
 				if tc.mayBlock && err != nil {
-					assert.ErrorIs(t, err, ERR_DUPEFILTER_BLOCKED, fmt.Sprintf("http request %s not blocked", tc.Name))
+					assert.ErrorIs(t, err, ErrDupeFilterBlocked, fmt.Sprintf("http request %s not blocked", tc.Name))
 				}
 
 				if resp != nil {

@@ -6,11 +6,10 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"maps"
 	"net/http"
 	"net/url"
 	"strings"
-
-	"github.com/tech-engine/goscrapy/internal/fsmap"
 )
 
 // Represent an Request in goscrapy.
@@ -21,8 +20,9 @@ type Request struct {
 	Method_      string
 	Body_        io.ReadCloser
 	Header_      http.Header
-	Meta_        *fsmap.FixedSizeMap[string, any]
+	Meta_        map[string]any
 	CookieJarKey string
+	MaxRetries_  *uint8
 }
 
 func (r *Request) Context(ctx context.Context) *Request {
@@ -101,22 +101,28 @@ func (r *Request) CookieJar(key string) *Request {
 	return r
 }
 
-// Meta sets a value in the request metadata map. It initializes the map if it's nil.
-func (r *Request) Meta(key string, val any) *Request {
-	if r.Meta_ == nil {
-		r.Meta_ = fsmap.New[string, any](24)
-	}
-	_ = r.Meta_.Set(key, val)
+// MaxRetries overrides the Retry middleware max retries for this request
+func (r *Request) MaxRetries(n uint8) *Request {
+	r.MaxRetries_ = new(n)
 	return r
 }
 
-// Clone creates a copy of the request. The Body, Meta is shallow copied.
+// Meta sets a value in the request metadata map. It initializes the map if it's nil.
+func (r *Request) Meta(key string, val any) *Request {
+	if r.Meta_ == nil {
+		r.Meta_ = make(map[string]any)
+	}
+	r.Meta_[key] = val
+	return r
+}
+
+// Clone creates a copy of the request. Meta is shallow copied.
 func (r *Request) Clone() *Request {
 	nr := &Request{
 		Ctx:          r.Ctx,
 		Method_:      r.Method_,
 		CookieJarKey: r.CookieJarKey,
-		Body_:        r.Body_,
+		Meta_:        maps.Clone(r.Meta_),
 	}
 
 	if r.URL != nil {
@@ -128,12 +134,30 @@ func (r *Request) Clone() *Request {
 		nr.Header_ = r.Header_.Clone()
 	}
 
-	if r.Meta_ != nil {
-		nr.Meta_ = r.Meta_.Clone()
+	if r.MaxRetries_ != nil {
+		nr.MaxRetries_ = new(*r.MaxRetries_)
+	}
+
+	// body is a stream, so each request gets its own copy
+	if r.Body_ != nil {
+		b, err := io.ReadAll(r.Body_)
+		r.Body_.Close()
+		if err != nil {
+			// read error surfaces when either request is sent
+			r.Body_ = io.NopCloser(errReader{err})
+			nr.Body_ = r.Body_
+		} else {
+			r.Body_ = io.NopCloser(bytes.NewReader(b))
+			nr.Body_ = io.NopCloser(bytes.NewReader(b))
+		}
 	}
 
 	return nr
 }
+
+type errReader struct{ err error }
+
+func (e errReader) Read([]byte) (int, error) { return 0, e.err }
 
 type requestData struct {
 	URL          string              `json:"url"`
@@ -142,6 +166,7 @@ type requestData struct {
 	Header       map[string][]string `json:"header,omitempty"`
 	Meta         map[string]any      `json:"meta,omitempty"`
 	CookieJarKey string              `json:"cookie_jar_key,omitempty"`
+	MaxRetries   *uint8              `json:"max_retries,omitempty"`
 }
 
 // It safely reads and reconstructs the Request Body to prevent draining it during serialization.
@@ -149,15 +174,13 @@ func (r *Request) MarshalJSON() ([]byte, error) {
 	data := requestData{
 		Method:       r.Method_,
 		Header:       r.Header_,
+		Meta:         r.Meta_,
 		CookieJarKey: r.CookieJarKey,
+		MaxRetries:   r.MaxRetries_,
 	}
 
 	if r.URL != nil {
 		data.URL = r.URL.String()
-	}
-
-	if r.Meta_ != nil {
-		data.Meta = r.Meta_.ToMap()
 	}
 
 	if r.Body_ != nil {
@@ -183,6 +206,7 @@ func (r *Request) UnmarshalJSON(data []byte) error {
 	r.Method_ = rd.Method
 	r.Header_ = rd.Header
 	r.CookieJarKey = rd.CookieJarKey
+	r.MaxRetries_ = rd.MaxRetries
 
 	if rd.URL != "" {
 		u, err := url.Parse(rd.URL)
@@ -197,10 +221,7 @@ func (r *Request) UnmarshalJSON(data []byte) error {
 	}
 
 	if rd.Meta != nil {
-		r.Meta_ = fsmap.New[string, any](24)
-		for k, v := range rd.Meta {
-			_ = r.Meta_.Set(k, v)
-		}
+		r.Meta_ = rd.Meta
 	}
 
 	return nil

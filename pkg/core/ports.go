@@ -5,7 +5,6 @@ import (
 	"io"
 	"net/http"
 
-	"github.com/tech-engine/goscrapy/internal/fsmap"
 	"golang.org/x/net/html"
 )
 
@@ -18,7 +17,6 @@ type IActivityTracker interface {
 
 type IRequestPool interface {
 	Acquire(context.Context) *Request
-	Release(*Request)
 }
 
 type IEngine[OUT any] interface {
@@ -75,7 +73,7 @@ type IResponseWriter interface {
 	WriteStatusCode(int)
 	WriteCookies([]*http.Cookie)
 	WriteRequest(*http.Request)
-	WriteMeta(*fsmap.FixedSizeMap[string, any])
+	WriteMeta(map[string]any)
 }
 
 // moved from engine package

@@ -4,9 +4,9 @@ import (
 	"bytes"
 	"context"
 	"io"
+	"maps"
 	"net/http"
 
-	"github.com/tech-engine/goscrapy/internal/fsmap"
 	"github.com/tech-engine/goscrapy/pkg/core"
 	"golang.org/x/net/html"
 )
@@ -22,7 +22,7 @@ type response struct {
 	header     http.Header
 	cookies    []*http.Cookie
 	request    *http.Request
-	meta       *fsmap.FixedSizeMap[string, any]
+	meta       map[string]any
 	nodes      Selectors
 }
 
@@ -48,7 +48,8 @@ func (r *response) Cookies() []*http.Cookie {
 }
 
 func (r *response) Meta(key string) (any, bool) {
-	return r.meta.Get(key)
+	v, ok := r.meta[key]
+	return v, ok
 }
 
 func (r *response) Detach() core.IResponseReader {
@@ -84,9 +85,7 @@ func (r *response) Detach() core.IResponseReader {
 	}
 
 	// meta is shallow copied
-	if r.meta != nil {
-		dr.meta = r.meta.Clone()
-	}
+	dr.meta = maps.Clone(r.meta)
 
 	// copy nodes
 	dr.nodes = r.nodes
@@ -158,7 +157,7 @@ func (r *response) WriteCookies(cookies []*http.Cookie) {
 	r.cookies = cookies
 }
 
-func (r *response) WriteMeta(meta *fsmap.FixedSizeMap[string, any]) {
+func (r *response) WriteMeta(meta map[string]any) {
 	r.meta = meta
 }
 

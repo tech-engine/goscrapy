@@ -13,7 +13,10 @@ import (
 	"golang.org/x/crypto/blake2b"
 )
 
-var ERR_DUPEFILTER_BLOCKED = errors.New("duplicate request")
+var ErrDupeFilterBlocked = errors.New("duplicate request")
+
+// Deprecated: use ErrDupeFilterBlocked.
+var ERR_DUPEFILTER_BLOCKED = ErrDupeFilterBlocked
 
 var hasherPool = sync.Pool{
 	New: func() any {
@@ -147,7 +150,7 @@ func DupeFilter(cfg ...*Config) middlewaremanager.Middleware {
 			}
 
 			if store.Add(signature) {
-				return nil, fmt.Errorf("dupefilter.go:DupeFilter: %w", ERR_DUPEFILTER_BLOCKED)
+				return nil, fmt.Errorf("dupefilter.go:DupeFilter: %w", ErrDupeFilterBlocked)
 			}
 
 			return next.RoundTrip(req)
