@@ -9,7 +9,6 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
-	"github.com/tech-engine/goscrapy/internal/fsmap"
 )
 
 func newTestResponse() *response {
@@ -112,11 +111,11 @@ func TestResponse_Meta_TableDriven(t *testing.T) {
 		{"count", 42},
 	}
 
-	meta := fsmap.New[string, any](10)
+	meta := map[string]any{}
 	resp.WriteMeta(meta)
 
 	for _, tt := range tests {
-		meta.Set(tt.key, tt.value)
+		meta[tt.key] = tt.value
 	}
 
 	for _, tt := range tests {
@@ -124,6 +123,13 @@ func TestResponse_Meta_TableDriven(t *testing.T) {
 		assert.True(t, exists)
 		assert.Equal(t, tt.value, val)
 	}
+
+	_, exists := resp.Meta("missing")
+	assert.False(t, exists)
+}
+
+func TestResponse_MetaUnset(t *testing.T) {
+	resp := newTestResponse()
 
 	_, exists := resp.Meta("missing")
 	assert.False(t, exists)
@@ -210,7 +216,7 @@ func TestResponse_Reset(t *testing.T) {
 	resp.WriteBody(io.NopCloser(bytes.NewReader([]byte("<html></html>"))))
 	resp.WriteCookies([]*http.Cookie{{Name: "a", Value: "b"}})
 	resp.WriteRequest(&http.Request{})
-	resp.WriteMeta(fsmap.New[string, any](10))
+	resp.WriteMeta(map[string]any{})
 
 	// Force parsing
 	_ = resp.Css("html").Get()
@@ -238,9 +244,7 @@ func TestResponse_Detach(t *testing.T) {
 	resp.WriteHeader(header)
 	resp.WriteBody(io.NopCloser(bytes.NewReader([]byte("original body"))))
 	resp.WriteCookies([]*http.Cookie{{Name: "test-cookie", Value: "123"}})
-	meta := fsmap.New[string, any](10)
-	meta.Set("key", "val")
-	resp.WriteMeta(meta)
+	resp.WriteMeta(map[string]any{"key": "val"})
 
 	// Detach
 	detached := resp.Detach()

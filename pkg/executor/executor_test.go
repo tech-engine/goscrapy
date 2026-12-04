@@ -10,7 +10,6 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/mock"
 	"github.com/stretchr/testify/require"
-	"github.com/tech-engine/goscrapy/internal/fsmap"
 	"github.com/tech-engine/goscrapy/pkg/core"
 )
 
@@ -58,7 +57,7 @@ func (m *MockResponseWriter) WriteRequest(req *http.Request) {
 	m.Called(req)
 }
 
-func (m *MockResponseWriter) WriteMeta(meta *fsmap.FixedSizeMap[string, any]) {
+func (m *MockResponseWriter) WriteMeta(meta map[string]any) {
 	m.Called(meta)
 }
 

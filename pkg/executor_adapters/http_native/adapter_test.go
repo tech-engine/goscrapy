@@ -13,7 +13,6 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
-	"github.com/tech-engine/goscrapy/internal/fsmap"
 )
 
 type testCase struct {
@@ -55,7 +54,7 @@ func (r *testResponseWriter) WriteRequest(req *http.Request) {
 	r.request = req
 }
 
-func (r *testResponseWriter) WriteMeta(m *fsmap.FixedSizeMap[string, any]) {
+func (r *testResponseWriter) WriteMeta(m map[string]any) {
 }
 
 func handler() *http.ServeMux {

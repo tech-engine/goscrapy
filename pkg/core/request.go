@@ -6,11 +6,10 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"maps"
 	"net/http"
 	"net/url"
 	"strings"
-
-	"github.com/tech-engine/goscrapy/internal/fsmap"
 )
 
 // Represent an Request in goscrapy.
@@ -21,7 +20,7 @@ type Request struct {
 	Method_      string
 	Body_        io.ReadCloser
 	Header_      http.Header
-	Meta_        *fsmap.FixedSizeMap[string, any]
+	Meta_        map[string]any
 	CookieJarKey string
 }
 
@@ -104,9 +103,9 @@ func (r *Request) CookieJar(key string) *Request {
 // Meta sets a value in the request metadata map. It initializes the map if it's nil.
 func (r *Request) Meta(key string, val any) *Request {
 	if r.Meta_ == nil {
-		r.Meta_ = fsmap.New[string, any](24)
+		r.Meta_ = make(map[string]any)
 	}
-	_ = r.Meta_.Set(key, val)
+	r.Meta_[key] = val
 	return r
 }
 
@@ -117,6 +116,7 @@ func (r *Request) Clone() *Request {
 		Method_:      r.Method_,
 		CookieJarKey: r.CookieJarKey,
 		Body_:        r.Body_,
+		Meta_:        maps.Clone(r.Meta_),
 	}
 
 	if r.URL != nil {
@@ -126,10 +126,6 @@ func (r *Request) Clone() *Request {
 
 	if r.Header_ != nil {
 		nr.Header_ = r.Header_.Clone()
-	}
-
-	if r.Meta_ != nil {
-		nr.Meta_ = r.Meta_.Clone()
 	}
 
 	return nr
@@ -149,15 +145,12 @@ func (r *Request) MarshalJSON() ([]byte, error) {
 	data := requestData{
 		Method:       r.Method_,
 		Header:       r.Header_,
+		Meta:         r.Meta_,
 		CookieJarKey: r.CookieJarKey,
 	}
 
 	if r.URL != nil {
 		data.URL = r.URL.String()
-	}
-
-	if r.Meta_ != nil {
-		data.Meta = r.Meta_.ToMap()
 	}
 
 	if r.Body_ != nil {
@@ -197,10 +190,7 @@ func (r *Request) UnmarshalJSON(data []byte) error {
 	}
 
 	if rd.Meta != nil {
-		r.Meta_ = fsmap.New[string, any](24)
-		for k, v := range rd.Meta {
-			_ = r.Meta_.Set(k, v)
-		}
+		r.Meta_ = rd.Meta
 	}
 
 	return nil
