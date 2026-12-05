@@ -80,6 +80,25 @@ func TestAppWaitAutoExit(t *testing.T) {
 	assert.Equal(t, "rick", pipeline.items[0].Name)
 }
 
+func TestAppWaitAfterIdle(t *testing.T) {
+	pipeline := &collectPipeline{}
+	app := newTestApp(t, pipeline)
+
+	idle := make(chan struct{})
+	closeIdle := sync.OnceFunc(func() { close(idle) })
+	app.OnSpiderIdle(func(context.Context) { closeIdle() })
+
+	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
+	defer cancel()
+
+	go app.Start(ctx)
+	<-idle
+	require.NoError(t, app.Wait(true))
+	require.NoError(t, ctx.Err(), "Wait(true) should return when already idle")
+
+	require.Len(t, pipeline.items, 1)
+}
+
 func TestAppWaitCancel(t *testing.T) {
 	pipeline := &collectPipeline{done: make(chan struct{})}
 	app := newTestApp(t, pipeline)
