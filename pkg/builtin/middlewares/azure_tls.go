@@ -15,6 +15,7 @@ import (
 
 	"github.com/Noooste/azuretls-client"
 	fhttp "github.com/Noooste/fhttp"
+	"github.com/tech-engine/goscrapy/pkg/core"
 	"github.com/tech-engine/goscrapy/pkg/middlewaremanager"
 )
 
@@ -36,6 +37,8 @@ type AzureTLSOptions struct {
 
 type azureTLSCtxKey struct{}
 
+// Deprecated: distributed queues don't save the context. Use req.Proxy, req.CookieJar
+// and req.Hint with azuretls.profile or azuretls.ja3 instead.
 func WithAzureTLSOptions(ctx context.Context, opts *AzureTLSOptions) context.Context {
 	if ctx == nil {
 		ctx = context.Background()
@@ -176,6 +179,24 @@ func (a *azureTLS) roundTrip(req *http.Request) (*http.Response, error) {
 
 		if ctxOpts.JA3 != "" {
 			opts.JA3 = ctxOpts.JA3
+		}
+	}
+
+	// request options win, they are set by the executor
+	if proxy, ok := core.ExtractCtxValue(req.Context(), "GOSProxy").(string); ok && proxy != "" {
+		opts.Proxy = proxy
+	}
+
+	if jarKey, ok := core.ExtractCtxValue(req.Context(), "GOSCookieJarKey").(string); ok && jarKey != "" {
+		opts.SessionKey = jarKey
+	}
+
+	if hints, ok := core.ExtractCtxValue(req.Context(), "GOSHints").(map[string]string); ok {
+		if profile := hints["azuretls.profile"]; profile != "" {
+			opts.Browser = Browser(profile)
+		}
+		if ja3 := hints["azuretls.ja3"]; ja3 != "" {
+			opts.JA3 = ja3
 		}
 	}
 

@@ -12,6 +12,7 @@ import (
 	"github.com/Noooste/azuretls-client"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"github.com/tech-engine/goscrapy/pkg/core"
 )
 
 func TestAzureTLSRequestContext(t *testing.T) {
@@ -88,6 +89,32 @@ func TestAzureTLSProxyPerRequest(t *testing.T) {
 	}
 	assert.Equal(t, int32(1), hits1.Load())
 	assert.Equal(t, int32(1), hits2.Load(), "second proxy should be used")
+}
+
+func TestAzureTLSRequestOptions(t *testing.T) {
+	ctxProxy, ctxHits := countingProxy(t)
+	reqProxy, reqHits := countingProxy(t)
+	az := newAzureTLS(&AzureTLSOptions{Browser: BrowserChrome})
+
+	// request options win over WithAzureTLSOptions
+	ctx := WithAzureTLSOptions(t.Context(), &AzureTLSOptions{Proxy: ctxProxy, SessionKey: "ctx"})
+	ctx = core.InjectCtxValue(ctx, "GOSProxy", reqProxy)
+	ctx = core.InjectCtxValue(ctx, "GOSCookieJarKey", "jar")
+	ctx = core.InjectCtxValue(ctx, "GOSHints", map[string]string{"azuretls.profile": "firefox"})
+
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, "http://example.invalid", nil)
+	require.NoError(t, err)
+	az.roundTrip(req)
+
+	assert.Zero(t, ctxHits.Load())
+	assert.Equal(t, int32(1), reqHits.Load())
+	assert.Contains(t, az.sessions, AzureTLSOptions{Browser: BrowserFirefox, Proxy: reqProxy, SessionKey: "jar"})
+
+	ctx = core.InjectCtxValue(t.Context(), "GOSHints", map[string]string{"azuretls.ja3": "bad"})
+	req, err = http.NewRequestWithContext(ctx, http.MethodGet, "http://example.invalid", nil)
+	require.NoError(t, err)
+	_, err = az.roundTrip(req)
+	assert.ErrorContains(t, err, "JA3")
 }
 
 func TestAzureTLSEvictIdle(t *testing.T) {
