@@ -2,6 +2,7 @@ package middlewares
 
 import (
 	"context"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"sync/atomic"
@@ -49,6 +50,43 @@ func TestAzureTLSInvalidProxy(t *testing.T) {
 		assert.Error(t, err, proxy)
 	}
 	assert.Zero(t, hits.Load(), "request must not be sent directly")
+}
+
+// countingProxy accepts and drops connections, counting them
+func countingProxy(t *testing.T) (string, *atomic.Int32) {
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	require.NoError(t, err)
+	t.Cleanup(func() { ln.Close() })
+
+	var n atomic.Int32
+	go func() {
+		for {
+			conn, err := ln.Accept()
+			if err != nil {
+				return
+			}
+			n.Add(1)
+			conn.Close()
+		}
+	}()
+	return "http://" + ln.Addr().String(), &n
+}
+
+func TestAzureTLSProxyPerRequest(t *testing.T) {
+	proxy1, hits1 := countingProxy(t)
+	proxy2, hits2 := countingProxy(t)
+	rt := AzureTLS(nil)(nil)
+
+	for _, proxy := range []string{proxy1, proxy2} {
+		ctx := WithAzureTLSOptions(t.Context(), &AzureTLSOptions{Proxy: proxy})
+		req, err := http.NewRequestWithContext(ctx, http.MethodGet, "http://example.invalid", nil)
+		require.NoError(t, err)
+
+		// proxies drop the connection, only where it went matters
+		rt.RoundTrip(req)
+	}
+	assert.Equal(t, int32(1), hits1.Load())
+	assert.Equal(t, int32(1), hits2.Load(), "second proxy should be used")
 }
 
 func TestAzureTLSTimeout(t *testing.T) {

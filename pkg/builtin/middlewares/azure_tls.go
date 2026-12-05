@@ -47,8 +47,9 @@ const azureTLSDefaultTimeout = 10 * time.Second
 
 type azureTLS struct {
 	globalOpts *AzureTLSOptions
-	sessions   map[string]*azuretls.Session
-	mu         sync.RWMutex
+	// keyed by all options, a session's options can't change once created
+	sessions map[AzureTLSOptions]*azuretls.Session
+	mu       sync.RWMutex
 	timeout    time.Duration
 }
 
@@ -63,33 +64,28 @@ func newAzureTLS(globalOpts *AzureTLSOptions) *azureTLS {
 
 	return &azureTLS{
 		globalOpts: globalOpts,
-		sessions:   make(map[string]*azuretls.Session),
+		sessions:   make(map[AzureTLSOptions]*azuretls.Session),
 		timeout:    timeout,
 	}
 }
 
 // getSession retrieves or provisions a session safely
-func (a *azureTLS) getSession(opts *AzureTLSOptions) (*azuretls.Session, error) {
+func (a *azureTLS) getSession(opts AzureTLSOptions) (*azuretls.Session, error) {
 	a.mu.RLock()
-	sessionKey := opts.SessionKey
-	if sessionKey == "" {
-		sessionKey = "default"
-	}
-
-	if session, exists := a.sessions[sessionKey]; exists {
-		a.mu.RUnlock()
+	session, exists := a.sessions[opts]
+	a.mu.RUnlock()
+	if exists {
 		return session, nil
 	}
-	a.mu.RUnlock()
 
 	a.mu.Lock()
 	defer a.mu.Unlock()
 
-	if session, exists := a.sessions[sessionKey]; exists {
+	if session, exists := a.sessions[opts]; exists {
 		return session, nil
 	}
 
-	session := azuretls.NewSession()
+	session = azuretls.NewSession()
 
 	// per attempt like the native client, 0 keeps the azuretls default
 	if a.timeout > 0 {
@@ -122,17 +118,14 @@ func (a *azureTLS) getSession(opts *AzureTLSOptions) (*azuretls.Session, error) 
 		}
 	}
 
-	a.sessions[sessionKey] = session
+	a.sessions[opts] = session
 	return session, nil
 }
 
 func (a *azureTLS) roundTrip(req *http.Request) (*http.Response, error) {
-	opts := a.globalOpts
+	opts := *a.globalOpts
 
 	if ctxOpts, ok := req.Context().Value(azureTLSCtxKey{}).(*AzureTLSOptions); ok {
-		opts = new(AzureTLSOptions)
-		*opts = *a.globalOpts
-
 		if ctxOpts.Browser != "" {
 			opts.Browser = ctxOpts.Browser
 		}
