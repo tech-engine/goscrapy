@@ -8,6 +8,12 @@ GoScrapy follows [semver](https://semver.org). While we are on v0.x, a minor rel
 
 From v1.0.0 onwards, everything exported outside `internal/` stays backward compatible until v2. The `_examples`, log messages and the TUI layout aren't covered by this.
 
+## v0.28.2 (2026-12-05)
+
+- Fixed `gos.RoundRobin()` panicking when called with no proxies. It now connects directly.
+- Fixed `Wait()` hanging until Ctrl+C when the engine stopped on its own, for example when a pipeline failed to open.
+- Fixed `Wait(true)` hanging if the spider was already idle by the time it was called.
+
 ## v0.28.1 (2026-12-05)
 
 - Fixed `Wait(true)` never exiting once the spider made a request. It was broken since v0.27.12.
