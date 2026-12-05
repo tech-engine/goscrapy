@@ -2,6 +2,7 @@ package gos
 
 import (
 	"context"
+	"errors"
 	"net/http"
 	"os"
 	ossignal "os/signal"
@@ -266,8 +267,15 @@ func (gos *App[OUT]) Start(ctx context.Context) error {
 		}
 		go gos.hub.Start(gos.cancelableSignal.ctx)
 	}
-	gos.lastErr = gos.Engine.Start(gos.cancelableSignal.ctx)
-	return gos.lastErr
+	err := gos.Engine.Start(gos.cancelableSignal.ctx)
+	if errors.Is(err, engine.ErrAlreadyStarted) {
+		return err
+	}
+
+	gos.lastErr = err
+	// engine may stop on its own, unblock Wait
+	gos.cancelableSignal.cancel()
+	return err
 }
 
 // Wait for completion or termination. If autoExit is true, the engine will
