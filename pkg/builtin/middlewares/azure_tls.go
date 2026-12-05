@@ -7,7 +7,10 @@ import (
 	"io"
 	"maps"
 	"net/http"
+	"os"
+	"strconv"
 	"sync"
+	"time"
 
 	"github.com/Noooste/azuretls-client"
 	fhttp "github.com/Noooste/fhttp"
@@ -39,16 +42,29 @@ func WithAzureTLSOptions(ctx context.Context, opts *AzureTLSOptions) context.Con
 	return context.WithValue(ctx, azureTLSCtxKey{}, opts)
 }
 
+// same default as gos.DefaultHTTPClient
+const azureTLSDefaultTimeout = 10 * time.Second
+
 type azureTLS struct {
 	globalOpts *AzureTLSOptions
 	sessions   map[string]*azuretls.Session
 	mu         sync.RWMutex
+	timeout    time.Duration
 }
 
 func newAzureTLS(globalOpts *AzureTLSOptions) *azureTLS {
+	timeout := azureTLSDefaultTimeout
+
+	if value, ok := os.LookupEnv("MIDDLEWARE_HTTP_TIMEOUT_MS"); ok {
+		if v, err := strconv.ParseUint(value, 10, 64); err == nil {
+			timeout = time.Duration(v) * time.Millisecond
+		}
+	}
+
 	return &azureTLS{
 		globalOpts: globalOpts,
 		sessions:   make(map[string]*azuretls.Session),
+		timeout:    timeout,
 	}
 }
 
@@ -74,6 +90,11 @@ func (a *azureTLS) getSession(opts *AzureTLSOptions) (*azuretls.Session, error) 
 	}
 
 	session := azuretls.NewSession()
+
+	// per attempt like the native client, 0 keeps the azuretls default
+	if a.timeout > 0 {
+		session.SetTimeout(a.timeout)
+	}
 
 	switch opts.Browser {
 	case BrowserFirefox:
@@ -132,13 +153,16 @@ func (a *azureTLS) roundTrip(req *http.Request) (*http.Response, error) {
 
 	maps.Copy(azureHeaders, req.Header)
 
-	azureResp, err := tlsSession.Do(&azuretls.Request{
+	azureReq := &azuretls.Request{
 		Method: req.Method,
 		Url:    req.URL.String(),
 		Header: azureHeaders,
 		Body:   req.Body,
 		// IgnoreBody: true,
-	})
+	}
+	azureReq.SetContext(req.Context())
+
+	azureResp, err := tlsSession.Do(azureReq)
 
 	if err != nil {
 		return nil, fmt.Errorf("AzureTLS failed: %w", err)
@@ -167,8 +191,9 @@ func AzureTLS(globalOpts *AzureTLSOptions) func(http.RoundTripper) http.RoundTri
 	if globalOpts == nil {
 		globalOpts = &AzureTLSOptions{Browser: BrowserChrome}
 	}
-	az := newAzureTLS(globalOpts)
 	return func(next http.RoundTripper) http.RoundTripper {
+		// read env when applied, settings.go sets it in init after package vars are built
+		az := newAzureTLS(globalOpts)
 		return middlewaremanager.MiddlewareFunc(func(req *http.Request) (*http.Response, error) {
 			return az.roundTrip(req)
 		})

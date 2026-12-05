@@ -8,6 +8,21 @@ GoScrapy follows [semver](https://semver.org). While we are on v0.x, a minor rel
 
 From v1.0.0 onwards, everything exported outside `internal/` stays backward compatible until v2. The `_examples`, log messages and the TUI layout aren't covered by this.
 
+## v0.29.0 (2026-12-05)
+
+`MIDDLEWARE_HTTP_TIMEOUT_MS` now applies to each attempt instead of the whole request, so there are a few breaking changes.
+
+### Breaking changes
+
+- `MIDDLEWARE_HTTP_TIMEOUT_MS` is now per attempt. Before, it covered every retry of a request, so a slow first attempt left little or no time for the rest.
+- `gos.DefaultHTTPClient()` no longer sets `Client.Timeout`, its transport applies the timeout instead. Code that type asserts the client's `Transport` to `*http.Transport` will break.
+- AzureTLS now uses `MIDDLEWARE_HTTP_TIMEOUT_MS` too, so its default timeout goes from 30s to 10s.
+
+### Fixes
+
+- Retry ignored the `MIDDLEWARE_HTTP_RETRY_*` values set in `settings.go`.
+- AzureTLS ignored the request context, so in-flight requests kept running after the spider was stopped.
+
 ## v0.28.3 (2026-12-05)
 
 - Fixed `Wait(true)` never exiting when the spider yields items but no pipelines are registered. Those items now fire `OnItemScraped` like any other.
