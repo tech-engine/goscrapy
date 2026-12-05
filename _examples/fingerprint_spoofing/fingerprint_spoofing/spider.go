@@ -4,17 +4,15 @@ import (
 	"context"
 	"fmt"
 
-	"github.com/tech-engine/goscrapy/pkg/builtin/middlewares"
 	"github.com/tech-engine/goscrapy/pkg/core"
 )
 
 // open is auto-called by goscrapy during engine startup
 func (s *Spider) Open(ctx context.Context) {
-	ctx = middlewares.WithAzureTLSOptions(ctx, &middlewares.AzureTLSOptions{
-		Browser: middlewares.BrowserFirefox,
-		Proxy:   "http://user:pass@myproxy.com:8080",
-	})
-	req := s.Request(ctx).Url("https://tls.peet.ws/api/all")
+	req := s.Request(ctx).
+		Url("https://tls.peet.ws/api/all").
+		Proxy("http://user:pass@myproxy.com:8080").
+		Hint("azuretls.profile", "firefox")
 	s.Parse(req, s.parse)
 }
 
