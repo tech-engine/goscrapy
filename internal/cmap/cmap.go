@@ -77,7 +77,9 @@ func (cm *CMap[K, V]) Del(key K) {
 }
 
 func (cm *CMap[K, V]) Clear() {
+	cm.lock.Lock()
 	clear(cm.data)
+	cm.lock.Unlock()
 }
 
 func (cm *CMap[K, V]) Keys() []K {

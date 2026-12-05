@@ -2,6 +2,7 @@ package cmap
 
 import (
 	"fmt"
+	"sync"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -131,4 +132,27 @@ func TestCMapConcurrency(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestCMapClearAndKeys(t *testing.T) {
+	cmap := NewCMap[string, string]()
+	cmap.Set("KEY_1", "VAL_1")
+	cmap.Set("KEY_2", "VAL_2")
+
+	assert.ElementsMatch(t, []string{"KEY_1", "KEY_2"}, cmap.Keys())
+
+	cmap.Clear()
+	assert.Equal(t, 0, cmap.Len())
+	assert.Empty(t, cmap.Keys())
+}
+
+func TestCMapClearConcurrency(t *testing.T) {
+	cmap := NewCMap[string, string]()
+
+	var wg sync.WaitGroup
+	for range 10 {
+		wg.Go(func() { cmap.Set("KEY_1", "VAL_1") })
+		wg.Go(func() { cmap.Clear() })
+	}
+	wg.Wait()
 }
