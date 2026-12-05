@@ -24,6 +24,10 @@ func RoundRobin(proxies ...string) func(*http.Request) (*url.URL, error) {
 		proxyUrls = append(proxyUrls, u)
 	}
 
+	if len(proxyUrls) == 0 {
+		return func(*http.Request) (*url.URL, error) { return nil, nil }
+	}
+
 	var index uint32
 	len := uint32(len(proxyUrls))
 	return func(*http.Request) (*url.URL, error) {

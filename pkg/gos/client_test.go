@@ -18,6 +18,11 @@ func TestRoundRobin(t *testing.T) {
 	}
 
 	assert.Panics(t, func() { RoundRobin("://bad") })
+
+	// no proxies means no proxy
+	u, err := RoundRobin()(nil)
+	require.NoError(t, err)
+	assert.Nil(t, u)
 }
 
 func TestDefaultHTTPClient(t *testing.T) {
