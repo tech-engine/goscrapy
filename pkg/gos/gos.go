@@ -12,6 +12,7 @@ import (
 
 	"github.com/tech-engine/goscrapy/internal/request"
 	"github.com/tech-engine/goscrapy/pkg/core"
+	"github.com/tech-engine/goscrapy/pkg/downloader"
 	"github.com/tech-engine/goscrapy/pkg/engine"
 	"github.com/tech-engine/goscrapy/pkg/executor"
 	httpAdapter "github.com/tech-engine/goscrapy/pkg/executor_adapters/http_native"
@@ -25,10 +26,12 @@ import (
 )
 
 type Config struct {
-	Client     *http.Client
-	Logger     core.ILogger
-	TaskQueue  scheduler.ITaskQueue
-	Autoscaler *worker.AutoscalerConfig
+	Client *http.Client
+	// used by requests with req.Downloader(name), they win over DOWNLOADER_<NAME>
+	Downloaders map[string]http.RoundTripper
+	Logger      core.ILogger
+	TaskQueue   scheduler.ITaskQueue
+	Autoscaler  *worker.AutoscalerConfig
 }
 
 func DefaultConfig() *Config {
@@ -74,6 +77,13 @@ func New[OUT any](configs ...*Config) (*App[OUT], error) {
 	if config.Client == nil {
 		config.Client = DefaultHTTPClient()
 	}
+
+	// innermost, so middlewares run for every downloader
+	router, err := downloader.NewRouter(config.Client.Transport, config.Downloaders)
+	if err != nil {
+		return nil, err
+	}
+	config.Client.Transport = router
 
 	// create our http adapter
 	adapter, err := httpAdapter.NewAdapter(&httpAdapter.Config{
