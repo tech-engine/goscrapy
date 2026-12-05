@@ -8,6 +8,12 @@ GoScrapy follows [semver](https://semver.org). While we are on v0.x, a minor rel
 
 From v1.0.0 onwards, everything exported outside `internal/` stays backward compatible until v2. The `_examples`, log messages and the TUI layout aren't covered by this.
 
+## v0.29.1 (2026-12-05)
+
+- Fixed AzureTLS sending requests directly, without the proxy, when the proxy was invalid. It now returns an error.
+- Fixed AzureTLS ignoring the `Proxy`, `Browser` and `JA3` set with `WithAzureTLSOptions` once a session for that `SessionKey` existed. A session is now reused only for the same options.
+- AzureTLS closes sessions that haven't been used for 5 minutes. Before, every session stayed open for the whole run.
+
 ## v0.29.0 (2026-12-05)
 
 `MIDDLEWARE_HTTP_TIMEOUT_MS` now applies to each attempt instead of the whole request, so there are a few breaking changes.
