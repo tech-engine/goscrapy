@@ -10,6 +10,7 @@ import (
 	"os"
 	"strconv"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/Noooste/azuretls-client"
@@ -45,11 +46,22 @@ func WithAzureTLSOptions(ctx context.Context, opts *AzureTLSOptions) context.Con
 // same default as gos.DefaultHTTPClient
 const azureTLSDefaultTimeout = 10 * time.Second
 
+// sessions unused this long are closed when a new one is created
+const azureTLSSessionIdleTimeout = 5 * time.Minute
+
+type azureTLSSession struct {
+	*azuretls.Session
+	inflight atomic.Int32
+	// unix nano
+	lastUsed atomic.Int64
+}
+
 type azureTLS struct {
 	globalOpts *AzureTLSOptions
-	sessions   map[string]*azuretls.Session
-	mu         sync.RWMutex
-	timeout    time.Duration
+	// keyed by all options, a session's options can't change once created
+	sessions map[AzureTLSOptions]*azureTLSSession
+	mu       sync.RWMutex
+	timeout  time.Duration
 }
 
 func newAzureTLS(globalOpts *AzureTLSOptions) *azureTLS {
@@ -63,31 +75,34 @@ func newAzureTLS(globalOpts *AzureTLSOptions) *azureTLS {
 
 	return &azureTLS{
 		globalOpts: globalOpts,
-		sessions:   make(map[string]*azuretls.Session),
+		sessions:   make(map[AzureTLSOptions]*azureTLSSession),
 		timeout:    timeout,
 	}
 }
 
-// getSession retrieves or provisions a session safely
-func (a *azureTLS) getSession(opts *AzureTLSOptions) (*azuretls.Session, error) {
+// getSession retrieves or provisions a session safely, it must be released after use
+func (a *azureTLS) getSession(opts AzureTLSOptions) (*azureTLSSession, error) {
 	a.mu.RLock()
-	sessionKey := opts.SessionKey
-	if sessionKey == "" {
-		sessionKey = "default"
-	}
-
-	if session, exists := a.sessions[sessionKey]; exists {
-		a.mu.RUnlock()
-		return session, nil
+	s, exists := a.sessions[opts]
+	if exists {
+		// under the lock, so evictIdle can't close it
+		s.inflight.Add(1)
 	}
 	a.mu.RUnlock()
+	if exists {
+		return s, nil
+	}
 
 	a.mu.Lock()
 	defer a.mu.Unlock()
 
-	if session, exists := a.sessions[sessionKey]; exists {
-		return session, nil
+	if s, exists := a.sessions[opts]; exists {
+		s.inflight.Add(1)
+		return s, nil
 	}
+
+	// only new sessions grow the map
+	a.evictIdle()
 
 	session := azuretls.NewSession()
 
@@ -107,27 +122,48 @@ func (a *azureTLS) getSession(opts *AzureTLSOptions) (*azuretls.Session, error) 
 		session.Browser = azuretls.Chrome
 	}
 
+	// an invalid proxy would otherwise send the request directly
 	if opts.Proxy != "" {
-		session.SetProxy(opts.Proxy)
+		if err := session.SetProxy(opts.Proxy); err != nil {
+			session.Close()
+			return nil, fmt.Errorf("failed to set proxy: %w", err)
+		}
 	}
 
 	if opts.JA3 != "" {
 		if err := session.ApplyJa3(opts.JA3, session.Browser); err != nil {
+			session.Close()
 			return nil, fmt.Errorf("failed to apply JA3 fingerprint: %w", err)
 		}
 	}
 
-	a.sessions[sessionKey] = session
-	return session, nil
+	s = &azureTLSSession{Session: session}
+	s.inflight.Add(1)
+	a.sessions[opts] = s
+	return s, nil
+}
+
+func (a *azureTLS) release(s *azureTLSSession) {
+	s.lastUsed.Store(time.Now().UnixNano())
+	s.inflight.Add(-1)
+}
+
+// evictIdle closes idle sessions, a.mu must be held
+func (a *azureTLS) evictIdle() {
+	cutoff := time.Now().Add(-azureTLSSessionIdleTimeout).UnixNano()
+	for opts, s := range a.sessions {
+		// Close drops the transports, so skip sessions in flight
+		if s.inflight.Load() == 0 && s.lastUsed.Load() < cutoff {
+			s.Close()
+			delete(a.sessions, opts)
+		}
+	}
 }
 
 func (a *azureTLS) roundTrip(req *http.Request) (*http.Response, error) {
-	opts := a.globalOpts
+	opts := *a.globalOpts
 
 	if ctxOpts, ok := req.Context().Value(azureTLSCtxKey{}).(*AzureTLSOptions); ok {
-		opts = new(AzureTLSOptions)
-		*opts = *a.globalOpts
-
 		if ctxOpts.Browser != "" {
 			opts.Browser = ctxOpts.Browser
 		}
@@ -147,6 +183,7 @@ func (a *azureTLS) roundTrip(req *http.Request) (*http.Response, error) {
 	if err != nil {
 		return nil, err
 	}
+	defer a.release(tlsSession)
 
 	// map http.Header to fhttp.Header
 	azureHeaders := make(fhttp.Header, len(req.Header))
