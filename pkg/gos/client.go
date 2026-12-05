@@ -24,12 +24,16 @@ func RoundRobin(proxies ...string) func(*http.Request) (*url.URL, error) {
 		proxyUrls = append(proxyUrls, u)
 	}
 
-	var index uint32
-	len := uint32(len(proxyUrls))
+	if len(proxyUrls) == 0 {
+		return func(*http.Request) (*url.URL, error) { return nil, nil }
+	}
+
+	var index atomic.Uint32
+	n := uint32(len(proxyUrls))
 	return func(*http.Request) (*url.URL, error) {
-		idx := atomic.AddUint32(&index, 1)
+		idx := index.Add(1)
 		// modulus is fine for now as it's not a bottleneck
-		u := proxyUrls[(idx-1)%len]
+		u := proxyUrls[(idx-1)%n]
 		return u, nil
 	}
 }

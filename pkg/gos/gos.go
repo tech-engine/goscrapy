@@ -2,10 +2,12 @@ package gos
 
 import (
 	"context"
+	"errors"
 	"net/http"
 	"os"
 	ossignal "os/signal"
 	"sync"
+	"sync/atomic"
 	"syscall"
 
 	"github.com/tech-engine/goscrapy/internal/request"
@@ -50,6 +52,7 @@ type App[OUT any] struct {
 	signals           *signal.Bus[OUT]
 	lastErr           error
 	wg                sync.WaitGroup
+	spiderOpened      atomic.Bool
 }
 
 func New[OUT any](configs ...*Config) (*App[OUT], error) {
@@ -147,6 +150,11 @@ func New[OUT any](configs ...*Config) (*App[OUT], error) {
 		cancelableSignal:  newCancelableSignal(context.Background()),
 		signals:           appSignals,
 	}
+
+	// set within the engine's open guard, see Wait
+	appSignals.OnSpiderOpened(func(context.Context) {
+		app.spiderOpened.Store(true)
+	})
 
 	return app, nil
 }
@@ -266,8 +274,15 @@ func (gos *App[OUT]) Start(ctx context.Context) error {
 		}
 		go gos.hub.Start(gos.cancelableSignal.ctx)
 	}
-	gos.lastErr = gos.Engine.Start(gos.cancelableSignal.ctx)
-	return gos.lastErr
+	err := gos.Engine.Start(gos.cancelableSignal.ctx)
+	if errors.Is(err, engine.ErrAlreadyStarted) {
+		return err
+	}
+
+	gos.lastErr = err
+	// engine may stop on its own, unblock Wait
+	gos.cancelableSignal.cancel()
+	return err
 }
 
 // Wait for completion or termination. If autoExit is true, the engine will
@@ -277,13 +292,19 @@ func (gos *App[OUT]) Wait(autoExit ...bool) error {
 	ossignal.Notify(sigCh, os.Interrupt, syscall.SIGINT, syscall.SIGTERM)
 
 	if len(autoExit) > 0 && autoExit[0] {
-		// auto exit when idle
-		gos.OnSpiderIdle(func(ctx context.Context) {
+		shutdown := sync.OnceFunc(func() {
 			gos.logger.Info("✅ Scraping complete. Automatic shutdown initiated.")
 			if gos.cancelableSignal != nil {
 				gos.cancelableSignal.cancel()
 			}
 		})
+		// auto exit when idle
+		gos.OnSpiderIdle(func(ctx context.Context) { shutdown() })
+
+		// engine may have gone idle before Wait was called
+		if gos.spiderOpened.Load() && gos.Engine.ActiveCount() == 0 {
+			shutdown()
+		}
 	} else {
 		gos.logger.Info("🕷️  GoScrapy spider is running. Press Ctrl+C to stop.")
 	}

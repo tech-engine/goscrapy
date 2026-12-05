@@ -2,6 +2,7 @@ package gos
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
@@ -18,12 +19,13 @@ import (
 )
 
 type collectPipeline struct {
-	mu    sync.Mutex
-	items []*testutils.DummyRecord
-	done  chan struct{}
+	mu      sync.Mutex
+	items   []*testutils.DummyRecord
+	done    chan struct{}
+	openErr error
 }
 
-func (p *collectPipeline) Open(context.Context) error { return nil }
+func (p *collectPipeline) Open(context.Context) error { return p.openErr }
 func (p *collectPipeline) Close()                     {}
 
 func (p *collectPipeline) ProcessItem(_ engine.IPipelineItem, out core.IOutput[*testutils.DummyRecord]) error {
@@ -78,6 +80,25 @@ func TestAppWaitAutoExit(t *testing.T) {
 	assert.Equal(t, "rick", pipeline.items[0].Name)
 }
 
+func TestAppWaitAfterIdle(t *testing.T) {
+	pipeline := &collectPipeline{}
+	app := newTestApp(t, pipeline)
+
+	idle := make(chan struct{})
+	closeIdle := sync.OnceFunc(func() { close(idle) })
+	app.OnSpiderIdle(func(context.Context) { closeIdle() })
+
+	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
+	defer cancel()
+
+	go app.Start(ctx)
+	<-idle
+	require.NoError(t, app.Wait(true))
+	require.NoError(t, ctx.Err(), "Wait(true) should return when already idle")
+
+	require.Len(t, pipeline.items, 1)
+}
+
 func TestAppWaitCancel(t *testing.T) {
 	pipeline := &collectPipeline{done: make(chan struct{})}
 	app := newTestApp(t, pipeline)
@@ -94,4 +115,16 @@ func TestAppWaitCancel(t *testing.T) {
 
 	require.Len(t, pipeline.items, 1)
 	assert.Equal(t, "rick", pipeline.items[0].Name)
+}
+
+func TestAppWaitStartError(t *testing.T) {
+	errOpen := errors.New("open failed")
+	app := newTestApp(t, &collectPipeline{openErr: errOpen})
+
+	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
+	defer cancel()
+
+	go app.Start(ctx)
+	require.ErrorIs(t, app.Wait(), errOpen)
+	require.NoError(t, ctx.Err(), "Wait() should return once the engine stops")
 }
