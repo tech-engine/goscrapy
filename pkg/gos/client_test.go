@@ -1,12 +1,19 @@
 package gos
 
 import (
+	"context"
+	"fmt"
+	"io"
 	"net/http"
+	"net/http/httptest"
+	"sync/atomic"
 	"testing"
 	"time"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"github.com/tech-engine/goscrapy/pkg/builtin/middlewares"
+	"github.com/tech-engine/goscrapy/pkg/middlewaremanager"
 )
 
 func TestRoundRobin(t *testing.T) {
@@ -38,11 +45,13 @@ func TestDefaultHTTPClient(t *testing.T) {
 	t.Setenv("PROXY_LIST", " , ")
 
 	cli := DefaultHTTPClient()
-	tr := cli.Transport.(*http.Transport)
+	tt := cli.Transport.(*timeoutTransport)
+	tr := tt.next.(*http.Transport)
 	assert.Equal(t, MIDDLEWARE_DEFAULT_HTTP_MAX_IDLE_CONN, tr.MaxIdleConns)
 	assert.Equal(t, MIDDLEWARE_DEFAULT_HTTP_MAX_CONN_PER_HOST, tr.MaxConnsPerHost)
 	assert.Equal(t, MIDDLEWARE_DEFAULT_HTTP_MAX_IDLE_CONN_PER_HOST, tr.MaxIdleConnsPerHost)
-	assert.Equal(t, MIDDLEWARE_DEFAULT_HTTP_TIMEOUT_MS*time.Millisecond, cli.Timeout)
+	assert.Equal(t, MIDDLEWARE_DEFAULT_HTTP_TIMEOUT_MS*time.Millisecond, tt.timeout)
+	assert.Zero(t, cli.Timeout)
 }
 
 func TestDefaultHTTPClientEnv(t *testing.T) {
@@ -53,15 +62,69 @@ func TestDefaultHTTPClientEnv(t *testing.T) {
 	t.Setenv("PROXY_LIST", "http://a:1, ,http://b:2")
 
 	cli := DefaultHTTPClient()
-	tr := cli.Transport.(*http.Transport)
+	tt := cli.Transport.(*timeoutTransport)
+	tr := tt.next.(*http.Transport)
 	assert.Equal(t, 1, tr.MaxIdleConns)
 	assert.Equal(t, 2, tr.MaxConnsPerHost)
 	assert.Equal(t, 3, tr.MaxIdleConnsPerHost)
-	assert.Equal(t, 4*time.Millisecond, cli.Timeout)
+	assert.Equal(t, 4*time.Millisecond, tt.timeout)
+	assert.Zero(t, cli.Timeout)
 
 	for _, want := range []string{"a:1", "b:2"} {
 		u, err := tr.Proxy(nil)
 		require.NoError(t, err)
 		assert.Equal(t, want, u.Host)
 	}
+}
+
+func TestDefaultHTTPClientNoTimeout(t *testing.T) {
+	t.Setenv("MIDDLEWARE_HTTP_TIMEOUT_MS", "0")
+
+	cli := DefaultHTTPClient()
+	assert.IsType(t, &http.Transport{}, cli.Transport)
+	assert.Zero(t, cli.Timeout)
+}
+
+func TestDefaultHTTPClientTimeoutPerAttempt(t *testing.T) {
+	var hits atomic.Int32
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		// first attempt hangs until the client gives up
+		if hits.Add(1) == 1 {
+			<-r.Context().Done()
+			return
+		}
+		fmt.Fprint(w, "ok")
+	}))
+	defer srv.Close()
+
+	t.Setenv("MIDDLEWARE_HTTP_TIMEOUT_MS", "100")
+	cli := DefaultHTTPClient()
+	middlewaremanager.New(cli).Add(middlewares.Retry(middlewares.RetryOpts{BaseDelay: 150 * time.Millisecond}))
+
+	// takes longer than the timeout in total but each attempt fits
+	resp, err := cli.Get(srv.URL)
+	require.NoError(t, err)
+	defer resp.Body.Close()
+
+	body, err := io.ReadAll(resp.Body)
+	require.NoError(t, err)
+	assert.Equal(t, "ok", string(body))
+	assert.EqualValues(t, 2, hits.Load())
+}
+
+func TestDefaultHTTPClientTimeoutCoversBody(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusOK)
+		w.(http.Flusher).Flush()
+		<-r.Context().Done()
+	}))
+	defer srv.Close()
+
+	t.Setenv("MIDDLEWARE_HTTP_TIMEOUT_MS", "100")
+	resp, err := DefaultHTTPClient().Get(srv.URL)
+	require.NoError(t, err)
+	defer resp.Body.Close()
+
+	_, err = io.ReadAll(resp.Body)
+	assert.ErrorIs(t, err, context.DeadlineExceeded)
 }

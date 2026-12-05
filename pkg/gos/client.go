@@ -1,6 +1,8 @@
 package gos
 
 import (
+	"context"
+	"io"
 	"log"
 	"net/http"
 	"net/url"
@@ -78,16 +80,51 @@ func DefaultHTTPClient() *http.Client {
 		}
 	}
 
-	cli := &http.Client{
-		Timeout:   MIDDLEWARE_DEFAULT_HTTP_TIMEOUT_MS * time.Millisecond,
-		Transport: t,
-	}
+	timeout := MIDDLEWARE_DEFAULT_HTTP_TIMEOUT_MS * time.Millisecond
 
 	if value, ok := os.LookupEnv("MIDDLEWARE_HTTP_TIMEOUT_MS"); ok {
 		if v, err := strconv.ParseUint(value, 10, 64); err == nil {
-			cli.Timeout = time.Duration(v) * time.Millisecond
+			timeout = time.Duration(v) * time.Millisecond
 		}
 	}
 
-	return cli
+	// 0 means no timeout
+	if timeout == 0 {
+		return &http.Client{Transport: t}
+	}
+
+	// timeout is per attempt, so each retry gets its own
+	return &http.Client{
+		Transport: &timeoutTransport{next: t, timeout: timeout},
+	}
+}
+
+// timeoutTransport applies the timeout to each round trip, it lasts until the body is closed
+type timeoutTransport struct {
+	next    http.RoundTripper
+	timeout time.Duration
+}
+
+func (t *timeoutTransport) RoundTrip(req *http.Request) (*http.Response, error) {
+	ctx, cancel := context.WithTimeout(req.Context(), t.timeout)
+
+	resp, err := t.next.RoundTrip(req.WithContext(ctx))
+	if err != nil {
+		cancel()
+		return nil, err
+	}
+
+	resp.Body = &cancelBody{ReadCloser: resp.Body, cancel: cancel}
+	return resp, nil
+}
+
+type cancelBody struct {
+	io.ReadCloser
+	cancel context.CancelFunc
+}
+
+func (b *cancelBody) Close() error {
+	err := b.ReadCloser.Close()
+	b.cancel()
+	return err
 }
