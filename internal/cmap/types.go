@@ -1,11 +1,8 @@
 package cmap
 
 type opts struct {
-	size   int
-	hashFn hashFn
+	size int
 }
-
-type hashFn func(string) uint64
 
 type Void[V any] struct {
 	Data V

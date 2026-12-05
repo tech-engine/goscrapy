@@ -18,6 +18,18 @@ type CMap[K comparable, V any] struct {
 	data map[K]Void[V]
 }
 
+func defaultOpts() opts {
+	return opts{
+		size: 24,
+	}
+}
+
+func WithSize(size int) types.OptFunc[opts] {
+	return func(opts *opts) {
+		opts.size = size
+	}
+}
+
 func NewCMap[K comparable, V any](optFuncs ...types.OptFunc[opts]) *CMap[K, V] {
 
 	opts := defaultOpts()
