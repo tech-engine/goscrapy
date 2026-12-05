@@ -4,6 +4,7 @@ import (
 	"context"
 	"net/http"
 	"net/http/httptest"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -30,6 +31,24 @@ func TestAzureTLSRequestContext(t *testing.T) {
 	_, err = AzureTLS(nil)(nil).RoundTrip(req)
 	assert.Error(t, err)
 	assert.Less(t, time.Since(start), 5*time.Second, "cancelled request should stop")
+}
+
+func TestAzureTLSInvalidProxy(t *testing.T) {
+	var hits atomic.Int32
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		hits.Add(1)
+	}))
+	defer srv.Close()
+
+	for _, proxy := range []string{"ftp://127.0.0.1:1", "http://bad host:1"} {
+		ctx := WithAzureTLSOptions(t.Context(), &AzureTLSOptions{Proxy: proxy})
+		req, err := http.NewRequestWithContext(ctx, http.MethodGet, srv.URL, nil)
+		require.NoError(t, err)
+
+		_, err = AzureTLS(nil)(nil).RoundTrip(req)
+		assert.Error(t, err, proxy)
+	}
+	assert.Zero(t, hits.Load(), "request must not be sent directly")
 }
 
 func TestAzureTLSTimeout(t *testing.T) {

@@ -107,12 +107,17 @@ func (a *azureTLS) getSession(opts *AzureTLSOptions) (*azuretls.Session, error) 
 		session.Browser = azuretls.Chrome
 	}
 
+	// an invalid proxy would otherwise send the request directly
 	if opts.Proxy != "" {
-		session.SetProxy(opts.Proxy)
+		if err := session.SetProxy(opts.Proxy); err != nil {
+			session.Close()
+			return nil, fmt.Errorf("failed to set proxy: %w", err)
+		}
 	}
 
 	if opts.JA3 != "" {
 		if err := session.ApplyJa3(opts.JA3, session.Browser); err != nil {
+			session.Close()
 			return nil, fmt.Errorf("failed to apply JA3 fingerprint: %w", err)
 		}
 	}
