@@ -8,6 +8,14 @@ GoScrapy follows [semver](https://semver.org). While we are on v0.x, a minor rel
 
 From v1.0.0 onwards, everything exported outside `internal/` stays backward compatible until v2. The `_examples`, log messages and the TUI layout aren't covered by this.
 
+## v0.31.0 (2026-12-06)
+
+### New
+
+- `req.Downloader(name)` sends a request with a named downloader, e.g. `stealth`. Bind the name in code with `gos.Config.Downloaders`, or with a `DOWNLOADER_<NAME>` DSN in the env. Requests without a name use the default client as before. An unknown name fails the request, it never falls back to the default client.
+- `downloader.Register(scheme, factory)` adds a DSN scheme, the same way `database/sql` drivers register.
+- `core.Permanent(err)` marks an error that retrying won't fix, Retry returns it right away.
+
 ## v0.30.0 (2026-12-05)
 
 ### New
