@@ -133,6 +133,11 @@ func Retry(opts ...RetryOpts) func(http.RoundTripper) http.RoundTripper {
 				}
 
 				if err != nil {
+					// e.g. an unknown downloader
+					if core.IsPermanent(err) {
+						break
+					}
+
 					select {
 					case <-timer.C:
 						// calculate next delay
