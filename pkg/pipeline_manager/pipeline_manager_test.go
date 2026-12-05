@@ -11,6 +11,7 @@ import (
 	"github.com/tech-engine/goscrapy/pkg/core"
 	"github.com/tech-engine/goscrapy/pkg/engine"
 	"github.com/tech-engine/goscrapy/pkg/logger"
+	"github.com/tech-engine/goscrapy/pkg/signal"
 )
 
 type safeDummyRecord struct {
@@ -245,4 +246,35 @@ func TestPipelineManager_PushRecoverPanic(t *testing.T) {
 		// We can't easily trigger a non-channel panic in Push without modifying it,
 		// but we can trust the workerPool test which uses the same pattern.
 	})
+}
+
+func TestPipelineManager_NoPipelines(t *testing.T) {
+	bus := signal.New[*dummyRecord]()
+	scraped := make(chan *dummyRecord, 1)
+	bus.OnItemScraped(func(_ context.Context, item *dummyRecord) { scraped <- item })
+
+	cfg := DefaultConfig[*dummyRecord]()
+	cfg.Logger = logger.NewNoopLogger()
+	cfg.Signals = bus
+	pm := New(cfg)
+
+	ctx, cancel := context.WithCancel(t.Context())
+	done := make(chan struct{})
+	go func() {
+		pm.Start(ctx)
+		close(done)
+	}()
+
+	// items are still scraped without pipelines
+	item := &dummyRecord{Id: 1, Age: 20}
+	pm.Push(item)
+	select {
+	case got := <-scraped:
+		assert.Equal(t, item, got)
+	case <-time.After(2 * time.Second):
+		t.Fatal("item not scraped")
+	}
+
+	cancel()
+	<-done
 }
