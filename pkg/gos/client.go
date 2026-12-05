@@ -11,6 +11,8 @@ import (
 	"strings"
 	"sync/atomic"
 	"time"
+
+	"github.com/tech-engine/goscrapy/pkg/core"
 )
 
 // round robin algo for proxy rotation
@@ -80,6 +82,8 @@ func DefaultHTTPClient() *http.Client {
 		}
 	}
 
+	t.Proxy = requestProxy(t.Proxy)
+
 	timeout := MIDDLEWARE_DEFAULT_HTTP_TIMEOUT_MS * time.Millisecond
 
 	if value, ok := os.LookupEnv("MIDDLEWARE_HTTP_TIMEOUT_MS"); ok {
@@ -96,6 +100,19 @@ func DefaultHTTPClient() *http.Client {
 	// timeout is per attempt, so each retry gets its own
 	return &http.Client{
 		Transport: &timeoutTransport{next: t, timeout: timeout},
+	}
+}
+
+// requestProxy uses the proxy set with req.Proxy, otherwise next
+func requestProxy(next func(*http.Request) (*url.URL, error)) func(*http.Request) (*url.URL, error) {
+	return func(req *http.Request) (*url.URL, error) {
+		if proxy, ok := core.ExtractCtxValue(req.Context(), "GOSProxy").(string); ok && proxy != "" {
+			return url.Parse(proxy)
+		}
+		if next == nil {
+			return nil, nil
+		}
+		return next(req)
 	}
 }
 

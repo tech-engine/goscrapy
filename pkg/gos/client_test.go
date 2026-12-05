@@ -13,6 +13,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"github.com/tech-engine/goscrapy/pkg/builtin/middlewares"
+	"github.com/tech-engine/goscrapy/pkg/core"
 	"github.com/tech-engine/goscrapy/pkg/middlewaremanager"
 )
 
@@ -71,10 +72,59 @@ func TestDefaultHTTPClientEnv(t *testing.T) {
 	assert.Zero(t, cli.Timeout)
 
 	for _, want := range []string{"a:1", "b:2"} {
-		u, err := tr.Proxy(nil)
+		u, err := tr.Proxy(httptest.NewRequest(http.MethodGet, "http://example.com", nil))
 		require.NoError(t, err)
 		assert.Equal(t, want, u.Host)
 	}
+}
+
+// proxyServer answers every request itself, with its name as the body
+func proxyServer(t *testing.T, name string) string {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		io.WriteString(w, name)
+	}))
+	t.Cleanup(srv.Close)
+	return srv.URL
+}
+
+func TestDefaultHTTPClientRequestProxy(t *testing.T) {
+	t.Setenv("PROXY_LIST", proxyServer(t, "list"))
+	reqProxy := proxyServer(t, "request")
+	cli := DefaultHTTPClient()
+
+	get := func(ctx context.Context) string {
+		req, err := http.NewRequestWithContext(ctx, http.MethodGet, "http://example.invalid", nil)
+		require.NoError(t, err)
+		resp, err := cli.Do(req)
+		require.NoError(t, err)
+		defer resp.Body.Close()
+		b, err := io.ReadAll(resp.Body)
+		require.NoError(t, err)
+		return string(b)
+	}
+
+	assert.Equal(t, "request", get(core.InjectCtxValue(t.Context(), "GOSProxy", reqProxy)))
+	// falls back to PROXY_LIST
+	assert.Equal(t, "list", get(t.Context()))
+}
+
+func TestDefaultHTTPClientInvalidRequestProxy(t *testing.T) {
+	var hits atomic.Int32
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		hits.Add(1)
+	}))
+	defer srv.Close()
+	cli := DefaultHTTPClient()
+
+	for _, proxy := range []string{"ftp://127.0.0.1:1", "http://bad host:1", "127.0.0.1:1"} {
+		ctx := core.InjectCtxValue(t.Context(), "GOSProxy", proxy)
+		req, err := http.NewRequestWithContext(ctx, http.MethodGet, srv.URL, nil)
+		require.NoError(t, err)
+
+		_, err = cli.Do(req)
+		assert.Error(t, err, proxy)
+	}
+	assert.Zero(t, hits.Load(), "request must not be sent directly")
 }
 
 func TestDefaultHTTPClientNoTimeout(t *testing.T) {
