@@ -8,6 +8,18 @@ GoScrapy follows [semver](https://semver.org). While we are on v0.x, a minor rel
 
 From v1.0.0 onwards, everything exported outside `internal/` stays backward compatible until v2. The `_examples`, log messages and the TUI layout aren't covered by this.
 
+## v0.30.0 (2026-12-05)
+
+### New
+
+- `req.Proxy(url)` sets the proxy for a single request. It's saved with the request, so it works with distributed queues like Redis too. The default client and AzureTLS honor it, with a custom client its transport has to read it from the context.
+- `req.Hint(key, value)` passes a setting to one downloader, the others ignore it. AzureTLS reads `azuretls.profile` and `azuretls.ja3`.
+- AzureTLS uses the request's `CookieJar(key)` as its session, so each cookie jar gets its own session.
+
+### Deprecated
+
+- `middlewares.WithAzureTLSOptions`, its options were lost with distributed queues. Use `req.Proxy`, `req.CookieJar` and `req.Hint` instead.
+
 ## v0.29.1 (2026-12-05)
 
 - Fixed AzureTLS sending requests directly, without the proxy, when the proxy was invalid. It now returns an error.
