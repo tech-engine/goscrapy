@@ -23,6 +23,8 @@ type Request struct {
 	Meta_        map[string]any
 	CookieJarKey string
 	MaxRetries_  *uint8
+	Proxy_       string
+	Hints_       map[string]string
 }
 
 func (r *Request) Context(ctx context.Context) *Request {
@@ -107,6 +109,22 @@ func (r *Request) MaxRetries(n uint8) *Request {
 	return r
 }
 
+// Proxy sets the proxy for this request, e.g. http://user:pass@host:port.
+// The default client and AzureTLS honor it, a custom transport has to read it from the context.
+func (r *Request) Proxy(proxy string) *Request {
+	r.Proxy_ = proxy
+	return r
+}
+
+// Hint sets a namespaced downloader hint, e.g. azuretls.profile. Other downloaders ignore it.
+func (r *Request) Hint(key, value string) *Request {
+	if r.Hints_ == nil {
+		r.Hints_ = make(map[string]string)
+	}
+	r.Hints_[key] = value
+	return r
+}
+
 // Meta sets a value in the request metadata map. It initializes the map if it's nil.
 func (r *Request) Meta(key string, val any) *Request {
 	if r.Meta_ == nil {
@@ -123,6 +141,8 @@ func (r *Request) Clone() *Request {
 		Method_:      r.Method_,
 		CookieJarKey: r.CookieJarKey,
 		Meta_:        maps.Clone(r.Meta_),
+		Proxy_:       r.Proxy_,
+		Hints_:       maps.Clone(r.Hints_),
 	}
 
 	if r.URL != nil {
@@ -167,6 +187,8 @@ type requestData struct {
 	Meta         map[string]any      `json:"meta,omitempty"`
 	CookieJarKey string              `json:"cookie_jar_key,omitempty"`
 	MaxRetries   *uint8              `json:"max_retries,omitempty"`
+	Proxy        string              `json:"proxy,omitempty"`
+	Hints        map[string]string   `json:"hints,omitempty"`
 }
 
 // It safely reads and reconstructs the Request Body to prevent draining it during serialization.
@@ -177,6 +199,8 @@ func (r *Request) MarshalJSON() ([]byte, error) {
 		Meta:         r.Meta_,
 		CookieJarKey: r.CookieJarKey,
 		MaxRetries:   r.MaxRetries_,
+		Proxy:        r.Proxy_,
+		Hints:        r.Hints_,
 	}
 
 	if r.URL != nil {
@@ -207,6 +231,8 @@ func (r *Request) UnmarshalJSON(data []byte) error {
 	r.Header_ = rd.Header
 	r.CookieJarKey = rd.CookieJarKey
 	r.MaxRetries_ = rd.MaxRetries
+	r.Proxy_ = rd.Proxy
+	r.Hints_ = rd.Hints
 
 	if rd.URL != "" {
 		u, err := url.Parse(rd.URL)

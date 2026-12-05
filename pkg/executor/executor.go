@@ -54,6 +54,14 @@ func (e *Executor) Execute(req *core.Request, res core.IResponseWriter) error {
 		ctx = core.InjectCtxValue(ctx, "GOSMaxRetries", *req.MaxRetries_)
 	}
 
+	if req.Proxy_ != "" {
+		ctx = core.InjectCtxValue(ctx, "GOSProxy", req.Proxy_)
+	}
+
+	if req.Hints_ != nil {
+		ctx = core.InjectCtxValue(ctx, "GOSHints", req.Hints_)
+	}
+
 	method := "GET"
 	if req.Method_ != "" {
 		method = req.Method_
