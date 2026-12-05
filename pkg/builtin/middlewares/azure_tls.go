@@ -132,13 +132,16 @@ func (a *azureTLS) roundTrip(req *http.Request) (*http.Response, error) {
 
 	maps.Copy(azureHeaders, req.Header)
 
-	azureResp, err := tlsSession.Do(&azuretls.Request{
+	azureReq := &azuretls.Request{
 		Method: req.Method,
 		Url:    req.URL.String(),
 		Header: azureHeaders,
 		Body:   req.Body,
 		// IgnoreBody: true,
-	})
+	}
+	azureReq.SetContext(req.Context())
+
+	azureResp, err := tlsSession.Do(azureReq)
 
 	if err != nil {
 		return nil, fmt.Errorf("AzureTLS failed: %w", err)
