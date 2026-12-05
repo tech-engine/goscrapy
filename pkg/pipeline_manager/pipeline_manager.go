@@ -101,7 +101,7 @@ func (pm *PipelineManager[OUT]) Add(pipeline ...engine.IPipeline[OUT]) {
 // runs after the spider's Open func and calls all open function of pipelines
 func (pm *PipelineManager[OUT]) Start(ctx context.Context) error {
 	if len(pm.pipelines) == 0 {
-		pm.logger.Warn("No pipelines registered, items will be dropped")
+		pm.logger.Warn("No pipelines registered, items won't be exported")
 	}
 
 	pm.logger.Infof("Starting pipeline manager with %d pipelines", len(pm.pipelines))
@@ -194,7 +194,7 @@ func (pm *PipelineManager[OUT]) Push(original core.IOutput[OUT]) {
 
 	// pm.stopped needed to prevent panic when spider tries to push
 	// after pm.outputQueue is closed
-	if len(pm.pipelines) == 0 || !pm.isActive.Load() {
+	if !pm.isActive.Load() {
 		return
 	}
 

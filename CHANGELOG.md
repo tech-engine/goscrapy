@@ -8,6 +8,11 @@ GoScrapy follows [semver](https://semver.org). While we are on v0.x, a minor rel
 
 From v1.0.0 onwards, everything exported outside `internal/` stays backward compatible until v2. The `_examples`, log messages and the TUI layout aren't covered by this.
 
+## v0.28.3 (2026-12-05)
+
+- Fixed `Wait(true)` never exiting when the spider yields items but no pipelines are registered. Those items now fire `OnItemScraped` like any other.
+- Fixed `goscrapy pipeline` generating code that didn't compile once a project had two pipelines. Generated constructors are now named after the pipeline, e.g. `NewExportA`.
+
 ## v0.28.2 (2026-12-05)
 
 - Fixed `gos.RoundRobin()` panicking when called with no proxies. It now connects directly.

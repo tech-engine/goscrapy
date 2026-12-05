@@ -2,6 +2,7 @@ package pipelinemanager
 
 import (
 	"context"
+	"errors"
 	"reflect"
 	"sync"
 	"testing"
@@ -11,6 +12,7 @@ import (
 	"github.com/tech-engine/goscrapy/pkg/core"
 	"github.com/tech-engine/goscrapy/pkg/engine"
 	"github.com/tech-engine/goscrapy/pkg/logger"
+	"github.com/tech-engine/goscrapy/pkg/signal"
 )
 
 type safeDummyRecord struct {
@@ -245,4 +247,122 @@ func TestPipelineManager_PushRecoverPanic(t *testing.T) {
 		// We can't easily trigger a non-channel panic in Push without modifying it,
 		// but we can trust the workerPool test which uses the same pattern.
 	})
+}
+
+func TestPipelineManager_NoPipelines(t *testing.T) {
+	bus := signal.New[*dummyRecord]()
+	scraped := make(chan *dummyRecord, 1)
+	bus.OnItemScraped(func(_ context.Context, item *dummyRecord) { scraped <- item })
+
+	cfg := DefaultConfig[*dummyRecord]()
+	cfg.Logger = logger.NewNoopLogger()
+	cfg.Signals = bus
+	pm := New(cfg)
+
+	ctx, cancel := context.WithCancel(t.Context())
+	done := make(chan struct{})
+	go func() {
+		pm.Start(ctx)
+		close(done)
+	}()
+
+	// items are still scraped without pipelines
+	item := &dummyRecord{Id: 1, Age: 20}
+	pm.Push(item)
+	select {
+	case got := <-scraped:
+		assert.Equal(t, item, got)
+	case <-time.After(2 * time.Second):
+		t.Fatal("item not scraped")
+	}
+
+	cancel()
+	<-done
+}
+
+func TestPipelineManager_ItemSignals(t *testing.T) {
+	errPipeline := errors.New("pipeline failed")
+
+	tests := []struct {
+		name       string
+		processErr error
+		want       string
+	}{
+		{"Scraped", nil, "scraped"},
+		{"Dropped", engine.ErrDropItem, "dropped"},
+		{"Error", errPipeline, "error"},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			got := make(chan string, 1)
+			bus := signal.New[*dummyRecord]()
+			bus.OnItemScraped(func(context.Context, *dummyRecord) { got <- "scraped" })
+			bus.OnItemDropped(func(_ context.Context, _ *dummyRecord, err error) {
+				assert.ErrorIs(t, err, tt.processErr)
+				got <- "dropped"
+			})
+			bus.OnItemError(func(_ context.Context, _ *dummyRecord, err error) {
+				assert.ErrorIs(t, err, tt.processErr)
+				got <- "error"
+			})
+
+			cfg := DefaultConfig[*dummyRecord]()
+			cfg.Logger = logger.NewNoopLogger()
+			cfg.Signals = bus
+			pm := New(cfg)
+			next := &groupNode{}
+			pm.Add(&groupNode{processErr: tt.processErr}, next)
+
+			ctx, cancel := context.WithCancel(t.Context())
+			done := make(chan struct{})
+			go func() {
+				pm.Start(ctx)
+				close(done)
+			}()
+
+			pm.Push(&dummyRecord{Id: 1})
+			select {
+			case s := <-got:
+				assert.Equal(t, tt.want, s)
+			case <-time.After(2 * time.Second):
+				t.Fatal("no item signal")
+			}
+
+			// a failed item skips the remaining pipelines
+			if tt.processErr != nil {
+				assert.EqualValues(t, 0, next.processed.Load())
+			} else {
+				assert.EqualValues(t, 1, next.processed.Load())
+			}
+
+			cancel()
+			<-done
+		})
+	}
+}
+
+func TestDefaultConfigEnv(t *testing.T) {
+	t.Setenv("PIPELINEMANAGER_ITEM_SIZE", "1")
+	t.Setenv("PIPELINEMANAGER_OUTPUT_QUEUE_BUF_SIZE", "2")
+	t.Setenv("PIPELINEMANAGER_MAX_PROCESS_ITEM_CONCURRENCY", "3")
+
+	cfg := DefaultConfig[*dummyRecord]()
+	assert.EqualValues(t, 1, cfg.ItemSize)
+	assert.EqualValues(t, 2, cfg.OutputQueueBuffSize)
+	assert.EqualValues(t, 3, cfg.MaxProcessItemConcurrency)
+
+	// invalid values fall back to defaults
+	for _, k := range []string{
+		"PIPELINEMANAGER_ITEM_SIZE",
+		"PIPELINEMANAGER_OUTPUT_QUEUE_BUF_SIZE",
+		"PIPELINEMANAGER_MAX_PROCESS_ITEM_CONCURRENCY",
+	} {
+		t.Setenv(k, "0")
+	}
+
+	cfg = DefaultConfig[*dummyRecord]()
+	assert.EqualValues(t, PIPELINEMANAGER_ITEM_SIZE, cfg.ItemSize)
+	assert.EqualValues(t, PIPELINEMANAGER_OUTPUT_QUEUE_BUF_SIZE, cfg.OutputQueueBuffSize)
+	assert.EqualValues(t, PIPELINEMANAGER_MAX_PROCESS_ITEM_CONCURRENCY, cfg.MaxProcessItemConcurrency)
 }

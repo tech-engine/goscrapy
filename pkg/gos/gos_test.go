@@ -60,7 +60,9 @@ func newTestApp(t *testing.T, pipeline *collectPipeline) *App[*testutils.DummyRe
 	app, err := New[*testutils.DummyRecord](&Config{Logger: logger.NewNoopLogger()})
 	require.NoError(t, err)
 
-	app.WithPipelines(pipeline)
+	if pipeline != nil {
+		app.WithPipelines(pipeline)
+	}
 	app.RegisterSpider(&testSpider{ICoreSpider: app, url: srv.URL})
 	return app
 }
@@ -78,6 +80,25 @@ func TestAppWaitAutoExit(t *testing.T) {
 
 	require.Len(t, pipeline.items, 1)
 	assert.Equal(t, "rick", pipeline.items[0].Name)
+}
+
+func TestAppWaitAutoExitNoPipelines(t *testing.T) {
+	app := newTestApp(t, nil)
+
+	var items []*testutils.DummyRecord
+	app.OnItemScraped(func(_ context.Context, item *testutils.DummyRecord) {
+		items = append(items, item)
+	})
+
+	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
+	defer cancel()
+
+	go app.Start(ctx)
+	require.NoError(t, app.Wait(true))
+	require.NoError(t, ctx.Err(), "Wait(true) should return once idle")
+
+	require.Len(t, items, 1)
+	assert.Equal(t, "rick", items[0].Name)
 }
 
 func TestAppWaitAfterIdle(t *testing.T) {
