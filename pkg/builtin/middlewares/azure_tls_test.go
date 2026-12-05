@@ -9,6 +9,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/Noooste/azuretls-client"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -87,6 +88,37 @@ func TestAzureTLSProxyPerRequest(t *testing.T) {
 	}
 	assert.Equal(t, int32(1), hits1.Load())
 	assert.Equal(t, int32(1), hits2.Load(), "second proxy should be used")
+}
+
+func TestAzureTLSEvictIdle(t *testing.T) {
+	az := newAzureTLS(&AzureTLSOptions{})
+	idleKey := AzureTLSOptions{SessionKey: "idle"}
+	recentKey := AzureTLSOptions{SessionKey: "recent"}
+	busyKey := AzureTLSOptions{SessionKey: "busy"}
+
+	idle, err := az.getSession(idleKey)
+	require.NoError(t, err)
+	az.release(idle)
+	idle.lastUsed.Store(time.Now().Add(-azureTLSSessionIdleTimeout - time.Second).UnixNano())
+
+	recent, err := az.getSession(recentKey)
+	require.NoError(t, err)
+	az.release(recent)
+
+	// never released, so still in flight
+	_, err = az.getSession(busyKey)
+	require.NoError(t, err)
+
+	// eviction runs when a new session is created
+	_, err = az.getSession(AzureTLSOptions{SessionKey: "new"})
+	require.NoError(t, err)
+
+	assert.NotContains(t, az.sessions, idleKey)
+	assert.Contains(t, az.sessions, recentKey)
+	assert.Contains(t, az.sessions, busyKey, "in flight session must stay open")
+
+	_, err = idle.Do(&azuretls.Request{Method: http.MethodGet, Url: "http://example.invalid"})
+	assert.ErrorContains(t, err, "session is closed")
 }
 
 func TestAzureTLSTimeout(t *testing.T) {
