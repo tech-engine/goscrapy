@@ -245,6 +245,8 @@ func (a *azureTLS) roundTrip(req *http.Request) (*http.Response, error) {
 	return resp, nil
 }
 
+// AzureTLS sends requests with a browser's TLS fingerprint. The profile doesn't change
+// the User-Agent, so set a matching one on the request.
 func AzureTLS(globalOpts *AzureTLSOptions) func(http.RoundTripper) http.RoundTripper {
 	if globalOpts == nil {
 		globalOpts = &AzureTLSOptions{Browser: BrowserChrome}
