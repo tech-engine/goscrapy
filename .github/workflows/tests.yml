@@ -46,6 +46,9 @@ jobs:
             (cd "$d" && go work init . ../.. && go vet ./...) || exit 1
           done
 
+      - name: Check vulnerabilities
+        run: go run golang.org/x/vuln/cmd/govulncheck@latest ./...
+
   notify:
     name: Notify Discord
     runs-on: ubuntu-latest

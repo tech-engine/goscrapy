@@ -1,0 +1,43 @@
+# Changelog
+
+What changed in each GoScrapy release. Releases before v0.28.0 aren't listed here, check the commit history for those.
+
+## Versioning
+
+GoScrapy follows [semver](https://semver.org). While we are on v0.x, a minor release (v0.x.0) can contain breaking changes. We list them here along with what to use instead. Patch releases (v0.x.y) are for fixes and won't break your code.
+
+From v1.0.0 onwards, everything exported outside `internal/` stays backward compatible until v2. The `_examples`, log messages and the TUI layout aren't covered by this.
+
+## v0.28.1 (2026-12-05)
+
+- Fixed `Wait(true)` never exiting once the spider made a request. It was broken since v0.27.12.
+- Bumped go-jose to v4.1.6 for the recent security advisories.
+
+## v0.28.0 (2026-12-04)
+
+This release cleans up the request API ahead of v1, so there are a few breaking changes.
+
+### Breaking changes
+
+- `Request.Meta_` is now a plain `map[string]any` and `IResponseWriter.WriteMeta` takes a map as well.
+- Requests are no longer reused, `Release` has been removed from `core.IRequestPool`.
+- The `X-Goscrapy-Middleware-Max-Retry` header is gone. Use `req.MaxRetries(n)` instead.
+
+### New
+
+- `req.MaxRetries(n)` sets the max retries for a single request. It survives serialization, so it works with distributed queues like Redis too.
+
+### Deprecated
+
+- `ERR_DUPEFILTER_BLOCKED`, use `ErrDupeFilterBlocked` instead.
+- `SCHEDULER_DEFAULT_WORKER_MULTIPLIER`, it was never used.
+
+### Fixes
+
+- Request meta silently dropped keys past 24, and `resp.Meta()` panicked when the request had no meta.
+- `Request.Clone` shared the body with the original, so whichever request was sent second went out with an empty body.
+- Request bodies are buffered before sending. They get a proper Content-Length, are replayed on retry, and the DupeFilter can tell different payloads apart.
+- Retry middleware closes the response bodies it discards, so connections get reused.
+- HTTP adapter errors are wrapped with `%w`, so `errors.Is` works on them.
+- `resp.Request()` returns the final request after redirects.
+- Bumped otel to v1.47.0, brotli to v1.2.7 and compress to v1.20.2 (GO-2026-6974, GO-2026-6888, GO-2026-6865).

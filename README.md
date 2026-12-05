@@ -373,6 +373,8 @@ func (s *Spider) Close(ctx context.Context) {
 
 **GoScrapy is currently in active v0.x development.** We are continually refining the Core API towards a stable v1.0 release. We welcome community use, feedback, and Pull Requests to help us shape the future of scraping in Go!
 
+Check the [changelog](CHANGELOG.md) for what changed in each release and how we handle breaking changes.
+
 ## License
 
 **GoScrapy** is offered under the Business Source License (BSL). 
