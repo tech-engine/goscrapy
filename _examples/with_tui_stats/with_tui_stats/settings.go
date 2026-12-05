@@ -40,7 +40,7 @@ const MIDDLEWARE_HTTP_RETRY_BASE_DELAY = ""
 // Default: num of CPU * 8 (min 16)
 const AUTOSCALER_MAX_WORKERS = ""
 
-// Default: Concurrency / 2
+// Default: AUTOSCALER_MAX_WORKERS / 2
 const AUTOSCALER_MIN_WORKERS = ""
 
 // Default: 1.0 (aggressive scaling)
@@ -49,7 +49,7 @@ const AUTOSCALER_SCALING_FACTOR = ""
 // Default: runtime.NumCPU (min 4)
 const ENGINE_RESULT_HANDLERS = ""
 
-// Default: 1000
+// Default: 100000
 const SCHEDULER_WORK_QUEUE_SIZE = ""
 
 // Default: INFO
