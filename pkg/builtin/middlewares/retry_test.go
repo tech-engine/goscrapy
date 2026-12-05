@@ -322,3 +322,18 @@ func TestRetryReusesConnection(t *testing.T) {
 
 	assert.Equal(t, int32(1), newConns.Load(), "retries should reuse the same connection")
 }
+
+func TestRetryReadsEnvWhenApplied(t *testing.T) {
+	// settings.go sets env in init, after package vars like MIDDLEWARES are built
+	mw := Retry(RetryOpts{BaseDelay: time.Millisecond})
+	t.Setenv("MIDDLEWARE_HTTP_RETRY_MAX_RETRIES", "1")
+
+	stub := &retryStubTransport{status: http.StatusServiceUnavailable}
+	req, err := http.NewRequest("GET", "http://example.com", nil)
+	assert.Nil(t, err, "error creating http request")
+
+	_, err = mw(stub).RoundTrip(req)
+
+	assert.Nil(t, err, "error making request")
+	assert.Len(t, stub.bodies, 2)
+}
