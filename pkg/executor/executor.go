@@ -62,6 +62,10 @@ func (e *Executor) Execute(req *core.Request, res core.IResponseWriter) error {
 		ctx = core.InjectCtxValue(ctx, "GOSHints", req.Hints_)
 	}
 
+	if req.Downloader_ != "" {
+		ctx = core.InjectCtxValue(ctx, "GOSDownloader", req.Downloader_)
+	}
+
 	method := "GET"
 	if req.Method_ != "" {
 		method = req.Method_

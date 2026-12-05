@@ -2,6 +2,7 @@ package middlewares
 
 import (
 	"context"
+	"errors"
 	"io"
 	"net"
 	"net/http"
@@ -13,6 +14,7 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/tech-engine/goscrapy/pkg/core"
+	"github.com/tech-engine/goscrapy/pkg/middlewaremanager"
 )
 
 // retryTrackedBody records bytes read and whether it was closed
@@ -267,6 +269,30 @@ func TestRetryPerRequestMaxRetries(t *testing.T) {
 
 	assert.Nil(t, err, "error making request")
 	assert.Len(t, stub.bodies, 2)
+}
+
+func TestRetryStopsOnPermanentError(t *testing.T) {
+	for _, tc := range []struct {
+		err   error
+		calls int
+	}{
+		{errors.New("boom"), 4},
+		{core.Permanent(errors.New("boom")), 1},
+	} {
+		var calls int
+		rt := Retry(RetryOpts{MaxRetries: 3, BaseDelay: time.Millisecond})(middlewaremanager.MiddlewareFunc(func(*http.Request) (*http.Response, error) {
+			calls++
+			return nil, tc.err
+		}))
+
+		req, err := http.NewRequest("GET", "http://example.com", nil)
+		assert.Nil(t, err, "error creating http request")
+
+		_, err = rt.RoundTrip(req)
+
+		assert.ErrorIs(t, err, tc.err)
+		assert.Equal(t, tc.calls, calls, tc.err)
+	}
 }
 
 func TestRetrySendsNonReplayableBodyOnce(t *testing.T) {

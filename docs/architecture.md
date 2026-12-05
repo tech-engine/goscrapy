@@ -53,7 +53,8 @@ flowchart LR
 4.  **Worker Pool**: A dynamic pool of workers that execute requests concurrently.
 5.  **HTTP Adapter**: The network layer that performs the actual data fetching (e.g., standard HTTP, TLS spoofing).
 6.  **Middlewares**: Pluggable hooks for modifying requests/responses (retries, cookies, stats). They wrap each other in list order, so the last one in the list sees the request first. A middleware that sends the request itself, such as AzureTLS, never calls the next one, so it must be listed first.
-7.  **Pipeline Manager**: Processes and exports items yielded by the spider.
+7.  **Downloaders**: The last step, the one that sends the request. Requests use the default client unless they name a downloader with `req.Downloader(name)`, bound with `gos.Config.Downloaders` or a `DOWNLOADER_<NAME>` DSN. Middlewares wrap every downloader.
+8.  **Pipeline Manager**: Processes and exports items yielded by the spider.
 
 ## Signal-Driven Lifecycle
 

@@ -79,6 +79,7 @@ func TestExecutor_Execute(t *testing.T) {
 		MaxRetries_:  new(uint8(5)),
 		Proxy_:       "http://proxy:8080",
 		Hints_:       map[string]string{"a.b": "1"},
+		Downloader_:  "stealth",
 	}
 
 	mockRes := new(MockResponseWriter)
@@ -90,6 +91,7 @@ func TestExecutor_Execute(t *testing.T) {
 			core.ExtractCtxValue(req.Context(), "GOSCookieJarKey") == "session1" &&
 			core.ExtractCtxValue(req.Context(), "GOSMaxRetries") == uint8(5) &&
 			core.ExtractCtxValue(req.Context(), "GOSProxy") == "http://proxy:8080" &&
+			core.ExtractCtxValue(req.Context(), "GOSDownloader") == "stealth" &&
 			assert.ObjectsAreEqual(map[string]string{"a.b": "1"}, core.ExtractCtxValue(req.Context(), "GOSHints"))
 	})).Return(nil)
 

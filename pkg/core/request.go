@@ -25,6 +25,7 @@ type Request struct {
 	MaxRetries_  *uint8
 	Proxy_       string
 	Hints_       map[string]string
+	Downloader_  string
 }
 
 func (r *Request) Context(ctx context.Context) *Request {
@@ -125,6 +126,13 @@ func (r *Request) Hint(key, value string) *Request {
 	return r
 }
 
+// Downloader sends this request with a named downloader, e.g. stealth, bound with gos.Config.Downloaders
+// or DOWNLOADER_<NAME>. An unknown name fails the request, it never falls back to the default.
+func (r *Request) Downloader(name string) *Request {
+	r.Downloader_ = strings.ToLower(name)
+	return r
+}
+
 // Meta sets a value in the request metadata map. It initializes the map if it's nil.
 func (r *Request) Meta(key string, val any) *Request {
 	if r.Meta_ == nil {
@@ -143,6 +151,7 @@ func (r *Request) Clone() *Request {
 		Meta_:        maps.Clone(r.Meta_),
 		Proxy_:       r.Proxy_,
 		Hints_:       maps.Clone(r.Hints_),
+		Downloader_:  r.Downloader_,
 	}
 
 	if r.URL != nil {
@@ -189,6 +198,7 @@ type requestData struct {
 	MaxRetries   *uint8              `json:"max_retries,omitempty"`
 	Proxy        string              `json:"proxy,omitempty"`
 	Hints        map[string]string   `json:"hints,omitempty"`
+	Downloader   string              `json:"downloader,omitempty"`
 }
 
 // It safely reads and reconstructs the Request Body to prevent draining it during serialization.
@@ -201,6 +211,7 @@ func (r *Request) MarshalJSON() ([]byte, error) {
 		MaxRetries:   r.MaxRetries_,
 		Proxy:        r.Proxy_,
 		Hints:        r.Hints_,
+		Downloader:   r.Downloader_,
 	}
 
 	if r.URL != nil {
@@ -233,6 +244,7 @@ func (r *Request) UnmarshalJSON(data []byte) error {
 	r.MaxRetries_ = rd.MaxRetries
 	r.Proxy_ = rd.Proxy
 	r.Hints_ = rd.Hints
+	r.Downloader_ = rd.Downloader
 
 	if rd.URL != "" {
 		u, err := url.Parse(rd.URL)

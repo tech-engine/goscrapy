@@ -70,13 +70,15 @@ func TestRequestCloneIsIndependent(t *testing.T) {
 		CookieJar("jar").
 		MaxRetries(2).
 		Proxy("http://proxy:8080").
-		Hint("a.b", "1")
+		Hint("a.b", "1").
+		Downloader("Stealth")
 
 	clone := req.Clone()
 	assert.Equal(t, t.Context(), clone.Ctx)
 	assert.Equal(t, http.MethodPost, clone.Method_)
 	assert.Equal(t, "jar", clone.CookieJarKey)
 	assert.Equal(t, "http://proxy:8080", clone.Proxy_)
+	assert.Equal(t, "stealth", clone.Downloader_)
 
 	clone.URL.Path = "/b"
 	clone.SetHeader("X-A", "2")
@@ -146,7 +148,8 @@ func TestRequestJSONRoundTrip(t *testing.T) {
 		Meta("k", "v").
 		CookieJar("jar").
 		Proxy("http://proxy:8080").
-		Hint("a.b", "1")
+		Hint("a.b", "1").
+		Downloader("stealth")
 
 	data, err := json.Marshal(req)
 	require.NoError(t, err)
@@ -164,6 +167,7 @@ func TestRequestJSONRoundTrip(t *testing.T) {
 	assert.Equal(t, "jar", got.CookieJarKey)
 	assert.Equal(t, "http://proxy:8080", got.Proxy_)
 	assert.Equal(t, map[string]string{"a.b": "1"}, got.Hints_)
+	assert.Equal(t, "stealth", got.Downloader_)
 
 	b, err = io.ReadAll(got.Body_)
 	require.NoError(t, err)

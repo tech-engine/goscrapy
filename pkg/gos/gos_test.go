@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -16,6 +17,7 @@ import (
 	"github.com/tech-engine/goscrapy/pkg/core"
 	"github.com/tech-engine/goscrapy/pkg/engine"
 	"github.com/tech-engine/goscrapy/pkg/logger"
+	"github.com/tech-engine/goscrapy/pkg/middlewaremanager"
 )
 
 type collectPipeline struct {
@@ -40,11 +42,12 @@ func (p *collectPipeline) ProcessItem(_ engine.IPipelineItem, out core.IOutput[*
 
 type testSpider struct {
 	ICoreSpider[*testutils.DummyRecord]
-	url string
+	url        string
+	downloader string
 }
 
 func (s *testSpider) Open(ctx context.Context) {
-	s.Parse(s.Request(ctx).Url(s.url), s.parse)
+	s.Parse(s.Request(ctx).Url(s.url).Downloader(s.downloader), s.parse)
 }
 
 func (s *testSpider) parse(ctx context.Context, resp core.IResponseReader) {
@@ -148,4 +151,51 @@ func TestAppWaitStartError(t *testing.T) {
 	go app.Start(ctx)
 	require.ErrorIs(t, app.Wait(), errOpen)
 	require.NoError(t, ctx.Err(), "Wait() should return once the engine stops")
+}
+
+func TestAppDownloader(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		fmt.Fprint(w, r.Header.Get("X-Downloader"))
+	}))
+	t.Cleanup(srv.Close)
+
+	stealth := middlewaremanager.MiddlewareFunc(func(req *http.Request) (*http.Response, error) {
+		req = req.Clone(req.Context())
+		req.Header.Set("X-Downloader", "stealth")
+		return http.DefaultTransport.RoundTrip(req)
+	})
+
+	app, err := New[*testutils.DummyRecord](&Config{
+		Logger:      logger.NewNoopLogger(),
+		Downloaders: map[string]http.RoundTripper{"stealth": stealth},
+	})
+	require.NoError(t, err)
+
+	var wrapped atomic.Bool
+	app.WithMiddlewares(func(next http.RoundTripper) http.RoundTripper {
+		return middlewaremanager.MiddlewareFunc(func(req *http.Request) (*http.Response, error) {
+			wrapped.Store(true)
+			return next.RoundTrip(req)
+		})
+	})
+
+	pipeline := &collectPipeline{}
+	app.WithPipelines(pipeline)
+	app.RegisterSpider(&testSpider{ICoreSpider: app, url: srv.URL, downloader: "stealth"})
+
+	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
+	defer cancel()
+
+	go app.Start(ctx)
+	require.NoError(t, app.Wait(true))
+
+	require.Len(t, pipeline.items, 1)
+	assert.Equal(t, "stealth", pipeline.items[0].Name)
+	assert.True(t, wrapped.Load(), "middlewares wrap named downloaders")
+}
+
+func TestNewDownloaderEnvError(t *testing.T) {
+	t.Setenv("DOWNLOADER_STEALTH", "nope://")
+	_, err := New[*testutils.DummyRecord](&Config{Logger: logger.NewNoopLogger()})
+	assert.ErrorContains(t, err, "DOWNLOADER_STEALTH")
 }
