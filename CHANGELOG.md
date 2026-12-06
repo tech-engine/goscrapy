@@ -8,6 +8,16 @@ GoScrapy follows [semver](https://semver.org). While we are on v0.x, a minor rel
 
 From v1.0.0 onwards, everything exported outside `internal/` stays backward compatible until v2. The `_examples`, log messages and the TUI layout aren't covered by this.
 
+## v0.32.0 (2026-12-06)
+
+### New
+
+- AzureTLS is now a downloader in its own module, `github.com/tech-engine/goscrapy/downloader/azuretls`. Import it, bind it to a name with `DOWNLOADER_STEALTH=azuretls://?profile=firefox` and send requests with `req.Downloader("stealth")`. It runs under the middlewares, so it no longer has to be listed first. An unknown profile now fails the request instead of falling back to Chrome.
+
+### Deprecated
+
+- `middlewares.AzureTLS`, use the `downloader/azuretls` module instead. It will be removed before v1, along with GoScrapy's own azuretls dependency.
+
 ## v0.31.0 (2026-12-06)
 
 ### New
