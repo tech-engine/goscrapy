@@ -3,6 +3,9 @@ package downloader
 import (
 	"errors"
 	"fmt"
+	"io"
+	"iter"
+	"maps"
 	"net/http"
 	"os"
 	"strings"
@@ -19,11 +22,13 @@ const defaultName = "default"
 type Router struct {
 	def   http.RoundTripper
 	named map[string]http.RoundTripper
+	// opened from env, so the router closes them
+	opened []io.Closer
 }
 
 // NewRouter binds the named downloaders, then the DOWNLOADER_<NAME> DSNs from env, code wins.
 // A nil def uses http.DefaultTransport.
-func NewRouter(def http.RoundTripper, named map[string]http.RoundTripper) (*Router, error) {
+func NewRouter(def http.RoundTripper, named map[string]http.RoundTripper) (_ *Router, err error) {
 	if def == nil {
 		def = http.DefaultTransport
 	}
@@ -32,6 +37,12 @@ func NewRouter(def http.RoundTripper, named map[string]http.RoundTripper) (*Rout
 		def:   def,
 		named: make(map[string]http.RoundTripper, len(named)),
 	}
+
+	defer func() {
+		if err != nil {
+			r.Close()
+		}
+	}()
 
 	for name, rt := range named {
 		name = strings.ToLower(name)
@@ -62,9 +73,28 @@ func NewRouter(def http.RoundTripper, named map[string]http.RoundTripper) (*Rout
 			return nil, fmt.Errorf("%s: %w", key, err)
 		}
 		r.named[name] = rt
+
+		if c, ok := rt.(io.Closer); ok {
+			r.opened = append(r.opened, c)
+		}
 	}
 
 	return r, nil
+}
+
+// Named returns the named downloaders, the default one isn't included
+func (r *Router) Named() iter.Seq2[string, http.RoundTripper] {
+	return maps.All(r.named)
+}
+
+// Close closes the downloaders opened from DOWNLOADER_<NAME>, the ones bound in code are left to the caller
+func (r *Router) Close() error {
+	var errs []error
+	for _, c := range r.opened {
+		errs = append(errs, c.Close())
+	}
+	r.opened = nil
+	return errors.Join(errs...)
 }
 
 func (r *Router) RoundTrip(req *http.Request) (*http.Response, error) {

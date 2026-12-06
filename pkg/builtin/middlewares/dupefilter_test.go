@@ -1,6 +1,7 @@
 package middlewares
 
 import (
+	"context"
 	"fmt"
 	"io"
 	"net/http"
@@ -10,6 +11,9 @@ import (
 	"testing"
 
 	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+	"github.com/tech-engine/goscrapy/pkg/core"
+	"golang.org/x/crypto/blake2b"
 )
 
 type testCase struct {
@@ -132,4 +136,31 @@ func TestDupeFilter(t *testing.T) {
 		testServer.Close()
 	})
 
+}
+
+func TestFingerprintRouting(t *testing.T) {
+	fp := func(ctx context.Context) [32]byte {
+		req, err := http.NewRequestWithContext(ctx, http.MethodGet, "http://example.com/a", nil)
+		require.NoError(t, err)
+		key, err := generateRequestFingerprint(req)
+		require.NoError(t, err)
+		return key
+	}
+	with := func(key string, val any) [32]byte {
+		return fp(core.InjectCtxValue(t.Context(), key, val))
+	}
+
+	plain := fp(t.Context())
+	assert.Equal(t, blake2b.Sum256([]byte("GETexample.com/a")), plain, "plain requests keep their key")
+	assert.Equal(t, plain, with("GOSDownloader", "default"))
+	assert.Equal(t, plain, with("GOSProxy", "http://proxy:8080"), "the proxy doesn't change the page")
+	assert.NotEqual(t, plain, with("GOSDownloader", "stealth"))
+
+	spec := with("GOSHints", map[string]string{"browser.spec": "a"})
+	assert.NotEqual(t, plain, spec)
+	assert.NotEqual(t, spec, with("GOSHints", map[string]string{"browser.spec": "b"}))
+	assert.Equal(t,
+		with("GOSHints", map[string]string{"a": "1", "b": "2", "c": "3"}),
+		with("GOSHints", map[string]string{"c": "3", "b": "2", "a": "1"}),
+	)
 }

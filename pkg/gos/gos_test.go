@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -15,10 +16,12 @@ import (
 	"github.com/stretchr/testify/require"
 	"github.com/tech-engine/goscrapy/pkg/builtin/pipelines/testutils"
 	"github.com/tech-engine/goscrapy/pkg/core"
+	"github.com/tech-engine/goscrapy/pkg/downloader"
 	"github.com/tech-engine/goscrapy/pkg/engine"
 	"github.com/tech-engine/goscrapy/pkg/logger"
 	"github.com/tech-engine/goscrapy/pkg/middlewaremanager"
 	"github.com/tech-engine/goscrapy/pkg/scheduler"
+	ts "github.com/tech-engine/goscrapy/pkg/telemetry/stats"
 )
 
 type collectPipeline struct {
@@ -341,4 +344,37 @@ func TestNewDownloaderEnvError(t *testing.T) {
 	t.Setenv("DOWNLOADER_STEALTH", "nope://")
 	_, err := New[*testutils.DummyRecord](&Config{Logger: logger.NewNoopLogger()})
 	assert.ErrorContains(t, err, "DOWNLOADER_STEALTH")
+}
+
+// statsDownloader reports stats and records its close
+type statsDownloader struct {
+	http.RoundTripper
+	closed atomic.Bool
+}
+
+func (d *statsDownloader) Name() string                   { return "TestDownloader" }
+func (d *statsDownloader) Snapshot() ts.ComponentSnapshot { return "ok" }
+
+func (d *statsDownloader) Close() error {
+	d.closed.Store(true)
+	return nil
+}
+
+func TestAppDownloaderLifecycle(t *testing.T) {
+	d := &statsDownloader{RoundTripper: http.DefaultTransport}
+	downloader.Register("test-app-lifecycle", func(*url.URL) (http.RoundTripper, error) { return d, nil })
+	t.Setenv("DOWNLOADER_STEALTH", "test-app-lifecycle://")
+
+	app := newTestApp(t, &collectPipeline{})
+	hub := ts.NewTelemetryHub(nil)
+	app.WithTelemetry(hub, nil)
+
+	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
+	defer cancel()
+
+	go app.Start(ctx)
+	require.NoError(t, app.Wait(true))
+
+	assert.Equal(t, "ok", hub.Snapshot().Components["TestDownloader"])
+	assert.True(t, d.closed.Load(), "closed once the engine stops")
 }

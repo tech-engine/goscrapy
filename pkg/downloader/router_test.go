@@ -1,10 +1,13 @@
 package downloader
 
 import (
+	"errors"
 	"io"
+	"maps"
 	"net/http"
 	"net/url"
 	"strings"
+	"sync/atomic"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -112,4 +115,52 @@ func TestRouterErrors(t *testing.T) {
 		_, err := NewRouter(nil, map[string]http.RoundTripper{"Default": stubTransport{}})
 		assert.ErrorContains(t, err, `"default" is reserved`)
 	})
+}
+
+// closerTransport counts how often it's closed
+type closerTransport struct {
+	stubTransport
+	closed *atomic.Int32
+}
+
+func (c closerTransport) Close() error {
+	c.closed.Add(1)
+	return nil
+}
+
+func TestRouterClose(t *testing.T) {
+	var envClosed, codeClosed atomic.Int32
+	Register("test-close", func(*url.URL) (http.RoundTripper, error) {
+		return closerTransport{closed: &envClosed}, nil
+	})
+	t.Setenv("DOWNLOADER_ENV", "test-close://")
+
+	r, err := NewRouter(nil, map[string]http.RoundTripper{"code": closerTransport{closed: &codeClosed}})
+	require.NoError(t, err)
+
+	named := maps.Collect(r.Named())
+	assert.Len(t, named, 2)
+	assert.Contains(t, named, "env")
+	assert.Contains(t, named, "code")
+
+	require.NoError(t, r.Close())
+	require.NoError(t, r.Close())
+	assert.Equal(t, int32(1), envClosed.Load(), "closed once")
+	assert.Zero(t, codeClosed.Load(), "the caller closes what it bound in code")
+}
+
+func TestRouterErrorClosesOpened(t *testing.T) {
+	var opened, closed atomic.Int32
+	Register("test-close-err", func(*url.URL) (http.RoundTripper, error) {
+		if opened.Add(1) > 1 {
+			return nil, errors.New("second fails")
+		}
+		return closerTransport{closed: &closed}, nil
+	})
+	t.Setenv("DOWNLOADER_A", "test-close-err://")
+	t.Setenv("DOWNLOADER_B", "test-close-err://")
+
+	_, err := NewRouter(nil, nil)
+	require.Error(t, err)
+	assert.Equal(t, int32(1), closed.Load(), "the one opened before the error is closed")
 }

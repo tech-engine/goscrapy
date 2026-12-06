@@ -8,6 +8,18 @@ GoScrapy follows [semver](https://semver.org). While we are on v0.x, a minor rel
 
 From v1.0.0 onwards, everything exported outside `internal/` stays backward compatible until v2. The `_examples`, log messages and the TUI layout aren't covered by this.
 
+## v1.1.0 (2026-12-07)
+
+### New
+
+- Downloaders opened from a `DOWNLOADER_<NAME>` DSN are closed once the engine stops, if they implement `io.Closer`. Named downloaders that implement `stats.IStatsCollector` are added to the telemetry hub. The ones you bind in code with `gos.Config.Downloaders` are yours to close.
+- `downloader.Router` has `Named()`, which lists the named downloaders, and `Close()`.
+- Detached responses keep the request's context values, only the cancellation is dropped.
+
+### Fixes
+
+- Fixed the DupeFilter dropping a request sent with `req.Downloader(name)` or `req.Hint` as a duplicate of the same request sent without them. Plain requests keep the same key, so existing dupe stores still work.
+
 ## v1.0.0 (2026-12-06)
 
 GoScrapy is stable. Everything exported outside `internal/` stays backward compatible until v2. Nothing changed since v1.0.0-rc.1.

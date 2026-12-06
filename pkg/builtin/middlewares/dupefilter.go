@@ -5,10 +5,12 @@ import (
 	"fmt"
 	"hash"
 	"io"
+	"maps"
 	"net/http"
 	"slices"
 	"sync"
 
+	"github.com/tech-engine/goscrapy/pkg/core"
 	"github.com/tech-engine/goscrapy/pkg/middlewaremanager"
 	"golang.org/x/crypto/blake2b"
 )
@@ -115,6 +117,18 @@ func generateRequestFingerprint(r *http.Request) ([32]byte, error) {
 		h.Write([]byte(key))
 		for _, value := range r.Header[key] {
 			h.Write([]byte(value))
+		}
+	}
+
+	// another downloader or hint can get another page, left out when unset so plain requests keep their key
+	if name, _ := core.ExtractCtxValue(r.Context(), "GOSDownloader").(string); name != "" && name != "default" {
+		h.Write([]byte(name))
+	}
+
+	if hints, _ := core.ExtractCtxValue(r.Context(), "GOSHints").(map[string]string); len(hints) > 0 {
+		for _, key := range slices.Sorted(maps.Keys(hints)) {
+			h.Write([]byte(key))
+			h.Write([]byte(hints[key]))
 		}
 	}
 

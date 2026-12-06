@@ -61,9 +61,9 @@ func (r *response) Detach() core.IResponseReader {
 		bodyBytes:  r.bodyBytes,
 	}
 
-	// clone request safely
+	// keep the context values but not the cancel, the task context is cancelled on release
 	if r.request != nil {
-		dr.request = r.request.Clone(context.Background())
+		dr.request = r.request.Clone(context.WithoutCancel(r.request.Context()))
 	}
 
 	// clone body
