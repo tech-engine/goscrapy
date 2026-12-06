@@ -4,7 +4,7 @@ go 1.26.0
 
 require (
 	github.com/tech-engine/goscrapy v1.0.0
-	github.com/tech-engine/goscrapy/downloader/azuretls v0.1.0
+	github.com/tech-engine/goscrapy/downloader/azuretls v0.1.1
 )
 
 require (
