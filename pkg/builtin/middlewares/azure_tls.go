@@ -247,6 +247,9 @@ func (a *azureTLS) roundTrip(req *http.Request) (*http.Response, error) {
 
 // AzureTLS sends requests with a browser's TLS fingerprint. The profile doesn't change
 // the User-Agent, so set a matching one on the request.
+//
+// Deprecated: use the github.com/tech-engine/goscrapy/downloader/azuretls downloader
+// instead, AzureTLS will be removed before v1.
 func AzureTLS(globalOpts *AzureTLSOptions) func(http.RoundTripper) http.RoundTripper {
 	if globalOpts == nil {
 		globalOpts = &AzureTLSOptions{Browser: BrowserChrome}
