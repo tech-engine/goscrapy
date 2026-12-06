@@ -2,7 +2,7 @@ module use_signals
 
 go 1.26.0
 
-require github.com/tech-engine/goscrapy v0.34.0
+require github.com/tech-engine/goscrapy v0.35.0
 
 require (
 	github.com/andybalholm/cascadia v1.3.3 // indirect
