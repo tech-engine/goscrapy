@@ -2,7 +2,10 @@ module fingerprint_spoofing
 
 go 1.26.0
 
-require github.com/tech-engine/goscrapy v0.32.0
+require (
+	github.com/tech-engine/goscrapy v0.32.0
+	github.com/tech-engine/goscrapy/downloader/azuretls v0.1.0
+)
 
 require (
 	github.com/Noooste/azuretls-client v1.13.2 // indirect

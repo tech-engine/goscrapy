@@ -11,9 +11,9 @@ import (
 func (s *Spider) Open(ctx context.Context) {
 	req := s.Request(ctx).
 		Url("https://tls.peet.ws/api/all").
+		Downloader("stealth").
 		Proxy("http://user:pass@myproxy.com:8080").
-		Hint("azuretls.profile", "firefox").
-		// the profile only changes the TLS fingerprint
+		// the firefox profile only changes the TLS fingerprint
 		SetHeader("User-Agent", "Mozilla/5.0 (Windows NT 10.0; Win64; x64; rv:138.0) Gecko/20100101 Firefox/138.0")
 	s.Parse(req, s.parse)
 }
