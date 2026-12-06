@@ -8,6 +8,20 @@ GoScrapy follows [semver](https://semver.org). While we are on v0.x, a minor rel
 
 From v1.0.0 onwards, everything exported outside `internal/` stays backward compatible until v2. The `_examples`, log messages and the TUI layout aren't covered by this.
 
+## v0.34.0 (2026-12-06)
+
+### Breaking changes
+
+- `core.IEngine` has a new `IsIdle()` method. This only matters if you implement the engine yourself.
+
+### New
+
+- Task queues shared across processes, e.g. Redis, can implement `engine.ITaskCounter`, whose `Pending(ctx)` returns the tasks queued or in flight in every process. `Wait(true)` then exits once every process is done. Before, each process only counted the requests it scheduled itself, so the seeding process never exited and the others could exit mid-crawl. The Redis queue in `_examples/distributed_scraping` implements it. A process that seeds nothing and starts on an empty queue exits right away, use `Wait()` for those.
+
+### Fixes
+
+- `Wait(true)` shut down even when the spider's `Idle` scheduled more requests.
+
 ## v0.33.0 (2026-12-06)
 
 ### Breaking changes
