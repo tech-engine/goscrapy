@@ -2,7 +2,7 @@ module books_to_scrape
 
 go 1.26.0
 
-require github.com/tech-engine/goscrapy v0.33.0
+require github.com/tech-engine/goscrapy v0.34.0
 
 require (
 	github.com/andybalholm/cascadia v1.3.3 // indirect
