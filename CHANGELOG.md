@@ -8,6 +8,12 @@ GoScrapy follows [semver](https://semver.org). While we are on v0.x, a minor rel
 
 From v1.0.0 onwards, everything exported outside `internal/` stays backward compatible until v2. The `_examples`, log messages and the TUI layout aren't covered by this.
 
+## v0.33.0 (2026-12-06)
+
+### Breaking changes
+
+- `middlewares.AzureTLS` has been removed, along with `AzureTLSOptions`, `WithAzureTLSOptions` and the `Browser` constants. Use the `downloader/azuretls` module added in v0.32.0 instead. GoScrapy itself no longer depends on azuretls-client.
+
 ## v0.32.0 (2026-12-06)
 
 ### New
