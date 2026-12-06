@@ -339,7 +339,7 @@ func (e *Engine[OUT]) Dec() {
 }
 
 func (e *Engine[OUT]) checkIdle(ctx context.Context) {
-	if e.activeCount.Load() == 0 && e.started.Load() {
+	if e.IsIdle() {
 		e.signals.EmitSpiderIdle(ctx)
 	}
 }
@@ -349,6 +349,9 @@ func (e *Engine[OUT]) ActiveCount() int64 { return e.activeCount.Load() }
 
 // IsStarted returns true if the engine has started
 func (e *Engine[OUT]) IsStarted() bool { return e.started.Load() }
+
+// IsIdle returns true if the engine has started and has no work left
+func (e *Engine[OUT]) IsIdle() bool { return e.started.Load() && e.activeCount.Load() == 0 }
 
 func (e *Engine[OUT]) WithLogger(loggerIn core.ILogger) core.IEngine[OUT] {
 	loggerIn = logger.EnsureLogger(loggerIn)

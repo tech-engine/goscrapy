@@ -123,6 +123,41 @@ func TestAppWaitAfterIdle(t *testing.T) {
 	require.Len(t, pipeline.items, 1)
 }
 
+// idleSpider schedules one more request the first time it goes idle
+type idleSpider struct {
+	testSpider
+	more atomic.Bool
+}
+
+func (s *idleSpider) Idle(ctx context.Context) {
+	if !s.more.Swap(true) {
+		s.Parse(s.Request(ctx).Url(s.url), s.parse)
+	}
+}
+
+func TestAppWaitIdleSchedules(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		fmt.Fprint(w, "rick")
+	}))
+	t.Cleanup(srv.Close)
+
+	app, err := New[*testutils.DummyRecord](&Config{Logger: logger.NewNoopLogger()})
+	require.NoError(t, err)
+
+	pipeline := &collectPipeline{}
+	app.WithPipelines(pipeline)
+	app.RegisterSpider(&idleSpider{testSpider: testSpider{ICoreSpider: app, url: srv.URL}})
+
+	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
+	defer cancel()
+
+	go app.Start(ctx)
+	require.NoError(t, app.Wait(true))
+	require.NoError(t, ctx.Err(), "Wait(true) should return once idle")
+
+	assert.Len(t, pipeline.items, 2, "Wait(true) must not exit when Idle schedules more")
+}
+
 func TestAppWaitCancel(t *testing.T) {
 	pipeline := &collectPipeline{done: make(chan struct{})}
 	app := newTestApp(t, pipeline)
