@@ -63,7 +63,7 @@ Starting with v0.26.0, GoScrapy uses a signal-based architecture to decouple cor
 ### Key Lifecycle Events:
 
 - **SpiderOpened**: Triggered when the engine starts. This automatically calls the `Open(ctx)` method on your spider if it exists.
-- **SpiderIdle**: Triggered when the engine detects no active requests or pending items. This is used for graceful shutdown.
+- **SpiderIdle**: Triggered when the engine detects no active requests or pending items. This is used for graceful shutdown. With a task queue shared across processes, e.g. Redis, the queue also has to report no pending tasks, see `engine.ITaskCounter`.
 - **SpiderClosed**: Triggered when the engine has finished all work.
 - **ItemScraped/Dropped**: Triggered by the Pipeline Manager to notify observers of item progress.
 

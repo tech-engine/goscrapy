@@ -52,6 +52,13 @@ type IScheduler interface {
 	Nack(handle TaskHandle) error
 }
 
+// ITaskCounter is implemented by task queues shared across processes, e.g. Redis,
+// so the engine is idle only once every process is done.
+type ITaskCounter interface {
+	// tasks queued or in flight in every process, read atomically
+	Pending(context.Context) (int64, error)
+}
+
 type IWorkerPool interface {
 	Start(context.Context) error
 	Submit(ctx context.Context, req *core.Request, cbName string, handle TaskHandle) error

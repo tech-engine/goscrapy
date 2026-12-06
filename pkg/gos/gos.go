@@ -134,6 +134,9 @@ func New[OUT any](configs ...*Config) (*App[OUT], error) {
 	pmCfg.Signals = appSignals
 	pm := pipelinemanager.New(pmCfg)
 
+	// a shared queue knows the work left in every process
+	counter, _ := config.TaskQueue.(engine.ITaskCounter)
+
 	// create our engine
 	engCfg := &engine.Config[OUT]{
 		Scheduler:       sched,
@@ -141,6 +144,7 @@ func New[OUT any](configs ...*Config) (*App[OUT], error) {
 		PipelineManager: pm,
 		Signals:         appSignals,
 		Logger:          l.WithName("Engine"),
+		TaskCounter:     counter,
 	}
 
 	eng, err := engine.New(engCfg)
