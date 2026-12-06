@@ -6,7 +6,7 @@ require (
 	github.com/Noooste/azuretls-client v1.13.2
 	github.com/Noooste/fhttp v1.0.15
 	github.com/stretchr/testify v1.12.1
-	github.com/tech-engine/goscrapy v0.31.0
+	github.com/tech-engine/goscrapy v1.0.0
 )
 
 require (

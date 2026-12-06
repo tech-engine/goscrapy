@@ -51,8 +51,8 @@ github.com/refraction-networking/utls v1.8.2 h1:j4Q1gJj0xngdeH+Ox/qND11aEfhpgoEv
 github.com/refraction-networking/utls v1.8.2/go.mod h1:jkSOEkLqn+S/jtpEHPOsVv/4V4EVnelwbMQl4vCWXAM=
 github.com/stretchr/testify v1.12.1 h1:EuwCh5fleGS7H32xRwO3wRGT7DxrDhLAT6FF8MpWDWE=
 github.com/stretchr/testify v1.12.1/go.mod h1:MDEgiDPPsNp5cuIrHPPCyornHKgEVbtFUmoNlxoYthg=
-github.com/tech-engine/goscrapy v0.31.0 h1:ukem2WN9gUz39aPeov3jGvOi423RkOayP9LjtFlc0Hk=
-github.com/tech-engine/goscrapy v0.31.0/go.mod h1:pquYg/ffKHBT8S8hGTslOw4Xu2qH87Hkqf1l1rssnsg=
+github.com/tech-engine/goscrapy v1.0.0 h1:aN/TGvBZSMWkSgJM214WBPUmNtxXtRLBrQG0ssDZJew=
+github.com/tech-engine/goscrapy v1.0.0/go.mod h1:QnaTScFnKSnPJ0W42S2ErnFyFh2XOgX7wmlpMADUcwo=
 github.com/xyproto/randomstring v1.0.5 h1:YtlWPoRdgMu3NZtP45drfy1GKoojuR7hmRcnhZqKjWU=
 github.com/xyproto/randomstring v1.0.5/go.mod h1:rgmS5DeNXLivK7YprL0pY+lTuhNQW3iGxZ18UQApw/E=
 go.uber.org/mock v0.6.0 h1:hyF9dfmbgIX5EfOdasqLsWD6xqpNZlXblLB/Dbnwv3Y=
