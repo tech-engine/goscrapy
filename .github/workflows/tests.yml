@@ -40,6 +40,12 @@ jobs:
       - name: Run tests
         run: go test -race -v ./...
 
+      - name: Test downloader modules against local code
+        run: |
+          for d in downloader/*/; do
+            (cd "$d" && go work init . ../.. && go vet ./... && go test -race -v ./...) || exit 1
+          done
+
       - name: Vet examples against local code
         run: |
           for d in _examples/*/; do
@@ -47,7 +53,11 @@ jobs:
           done
 
       - name: Check vulnerabilities
-        run: go run golang.org/x/vuln/cmd/govulncheck@latest ./...
+        run: |
+          go run golang.org/x/vuln/cmd/govulncheck@latest ./...
+          for d in downloader/*/; do
+            (cd "$d" && go run golang.org/x/vuln/cmd/govulncheck@latest ./...) || exit 1
+          done
 
   notify:
     name: Notify Discord
