@@ -2,7 +2,7 @@ package gsheet
 
 import (
 	"context"
-	"log"
+	"fmt"
 
 	"github.com/tech-engine/goscrapy/pkg/core"
 	"github.com/tech-engine/goscrapy/pkg/engine"
@@ -11,6 +11,7 @@ import (
 )
 
 type export2GSheet[OUT any] struct {
+	opts          []option.ClientOption
 	service       *sheets.Service
 	sheetName     string
 	spreadSheetId string
@@ -18,51 +19,36 @@ type export2GSheet[OUT any] struct {
 }
 
 func New[OUT any](keyFilePath, spreadSheetId string, sheetId int64) *export2GSheet[OUT] {
-	ctx := context.Background()
-
-	service, err := sheets.NewService(ctx, option.WithCredentialsFile(keyFilePath))
-
-	if err != nil {
-		log.Printf("Export2GSHEET: error creating a service using provided creds %s", err)
-		return nil
-	}
-
-	response, err := service.Spreadsheets.Get(spreadSheetId).Fields("sheets(properties(sheetId,title))").Do()
-
-	if err != nil {
-		log.Printf("Export2GSHEET: error getting spreadsheet by id %s %s", spreadSheetId, err)
-		return nil
-	}
-
-	if response.HTTPStatusCode != 200 {
-		log.Printf("Export2GSHEET: %d status code received", response.HTTPStatusCode)
-		return nil
-	}
-
-	sheetName := ""
-
-	for _, sheet := range response.Sheets {
-		if sheet.Properties.SheetId == sheetId {
-			sheetName = sheet.Properties.Title
-			break
-		}
-	}
-
-	if sheetName == "" {
-		log.Printf("Export2GSHEET: %d status code received", response.HTTPStatusCode)
-		return nil
-	}
-
 	return &export2GSheet[OUT]{
-		service:       service,
-		sheetName:     sheetName,
+		opts:          []option.ClientOption{option.WithAuthCredentialsFile(option.ServiceAccount, keyFilePath)},
 		spreadSheetId: spreadSheetId,
 		sheetId:       sheetId,
 	}
 }
 
 func (p *export2GSheet[OUT]) Open(ctx context.Context) error {
-	return nil
+	// the service is used after Open returns
+	service, err := sheets.NewService(context.WithoutCancel(ctx), p.opts...)
+
+	if err != nil {
+		return fmt.Errorf("Export2GSHEET: error creating a service using provided creds %w", err)
+	}
+
+	response, err := service.Spreadsheets.Get(p.spreadSheetId).Fields("sheets(properties(sheetId,title))").Context(ctx).Do()
+
+	if err != nil {
+		return fmt.Errorf("Export2GSHEET: error getting spreadsheet by id %s %w", p.spreadSheetId, err)
+	}
+
+	for _, sheet := range response.Sheets {
+		if sheet.Properties.SheetId == p.sheetId {
+			p.service = service
+			p.sheetName = sheet.Properties.Title
+			return nil
+		}
+	}
+
+	return fmt.Errorf("Export2GSHEET: sheet id %d not found in spreadsheet %s", p.sheetId, p.spreadSheetId)
 }
 
 func (p *export2GSheet[OUT]) Close() {
@@ -70,7 +56,16 @@ func (p *export2GSheet[OUT]) Close() {
 
 func (p *export2GSheet[OUT]) ProcessItem(item engine.IPipelineItem, original core.IOutput[OUT]) error {
 
-	records := original.RecordFlat()
+	keys := original.RecordKeys()
+	var records []any
+
+	for i, v := range original.RecordFlat() {
+		// csv:"-" fields aren't exported, e.g. the job
+		if keys[i] != "-" {
+			records = append(records, v)
+		}
+	}
+
 	row := &sheets.ValueRange{
 		Values: [][]any{records},
 	}
