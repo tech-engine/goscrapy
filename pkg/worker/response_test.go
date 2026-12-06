@@ -3,6 +3,7 @@ package worker
 
 import (
 	"bytes"
+	"context"
 	"io"
 	"net/http"
 	"testing"
@@ -266,4 +267,19 @@ func TestResponse_Detach(t *testing.T) {
 	body, err := io.ReadAll(detached.Body())
 	assert.NoError(t, err)
 	assert.Equal(t, "original body", string(body))
+}
+
+func TestResponse_DetachKeepsContextValues(t *testing.T) {
+	type key struct{}
+	ctx, cancel := context.WithCancel(context.WithValue(t.Context(), key{}, "val"))
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, "http://localhost", nil)
+	require.NoError(t, err)
+
+	resp := newTestResponse()
+	resp.WriteRequest(req)
+	detached := resp.Detach()
+	cancel()
+
+	assert.Equal(t, "val", detached.Request().Context().Value(key{}))
+	assert.NoError(t, detached.Request().Context().Err())
 }
