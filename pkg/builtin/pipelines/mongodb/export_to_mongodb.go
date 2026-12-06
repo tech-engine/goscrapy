@@ -3,7 +3,6 @@ package mongodb
 import (
 	"context"
 	"fmt"
-	"log"
 
 	"github.com/tech-engine/goscrapy/pkg/core"
 	"github.com/tech-engine/goscrapy/pkg/engine"
@@ -15,41 +14,40 @@ import (
 
 type export2MongoDB[OUT any] struct {
 	ctx        context.Context
+	url        string
+	dbName     string
+	collName   string
 	client     *mongo.Client
 	collection *mongo.Collection
 }
 
 func New[OUT any](url string, dbName string, collName string) *export2MongoDB[OUT] {
-
-	ctx := context.Background()
-
-	serverAPI := options.ServerAPI(options.ServerAPIVersion1)
-	opts := options.Client().ApplyURI(url).SetServerAPIOptions(serverAPI)
-
-	client, err := mongo.Connect(ctx, opts)
-
-	if err != nil {
-		log.Printf("Export2MONGODB: error connecting to DB %s", err)
-		return nil
-	}
-
-	var result bson.M
-
-	if err := client.Database(dbName).RunCommand(ctx, bson.D{{Key: "ping", Value: 1}}).Decode(&result); err != nil {
-		log.Printf("Export2MONGODB: error connecting to DB %s", err)
-		return nil
-	}
-
-	collection := client.Database(dbName).Collection(collName)
-
 	return &export2MongoDB[OUT]{
-		ctx:        ctx,
-		client:     client,
-		collection: collection,
+		ctx:      context.Background(),
+		url:      url,
+		dbName:   dbName,
+		collName: collName,
 	}
 }
 
 func (p *export2MongoDB[OUT]) Open(ctx context.Context) error {
+
+	serverAPI := options.ServerAPI(options.ServerAPIVersion1)
+	opts := options.Client().ApplyURI(p.url).SetServerAPIOptions(serverAPI)
+
+	client, err := mongo.Connect(ctx, opts)
+
+	if err != nil {
+		return fmt.Errorf("Export2MONGODB: error connecting to DB %w", err)
+	}
+
+	if err := client.Database(p.dbName).RunCommand(ctx, bson.D{{Key: "ping", Value: 1}}).Err(); err != nil {
+		client.Disconnect(p.ctx)
+		return fmt.Errorf("Export2MONGODB: error connecting to DB %w", err)
+	}
+
+	p.client = client
+	p.collection = client.Database(p.dbName).Collection(p.collName)
 	return nil
 }
 
