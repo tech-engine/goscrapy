@@ -15,9 +15,6 @@ import (
 
 var ErrDupeFilterBlocked = errors.New("duplicate request")
 
-// Deprecated: use ErrDupeFilterBlocked.
-var ERR_DUPEFILTER_BLOCKED = ErrDupeFilterBlocked
-
 var hasherPool = sync.Pool{
 	New: func() any {
 		h, _ := blake2b.New256(nil)
