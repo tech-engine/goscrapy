@@ -37,6 +37,10 @@ jobs:
           files=$(gofmt -l $(git ls-files '*.go' ':!:_examples'))
           if [ -n "$files" ]; then echo "$files"; exit 1; fi
 
+      # before the go work steps, gorelease needs a clean tree
+      - name: Check API compatibility
+        run: go run golang.org/x/exp/cmd/gorelease@latest
+
       - name: Run tests
         run: go test -race -v ./...
 
