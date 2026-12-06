@@ -49,6 +49,7 @@ type App[OUT any] struct {
 	Executor          worker.IExecutor
 	MiddlewareManager IMiddlewareManager
 	httpClient        *http.Client
+	router            *downloader.Router
 	logger            core.ILogger
 	hub               *ts.TelemetryHub
 	cancelableSignal  *cancelableSignal
@@ -160,6 +161,7 @@ func New[OUT any](configs ...*Config) (*App[OUT], error) {
 		Scheduler:         sched,
 		WorkerPool:        pool,
 		Executor:          exec,
+		router:            router,
 		logger:            l.WithName("GOS"),
 		cancelableSignal:  newCancelableSignal(context.Background()),
 		signals:           appSignals,
@@ -286,11 +288,21 @@ func (gos *App[OUT]) Start(ctx context.Context) error {
 		if coll, ok := gos.WorkerPool.(ts.IStatsCollector); ok {
 			gos.hub.AddCollector(coll)
 		}
+		for _, rt := range gos.router.Named() {
+			if coll, ok := rt.(ts.IStatsCollector); ok {
+				gos.hub.AddCollector(coll)
+			}
+		}
 		go gos.hub.Start(gos.cancelableSignal.ctx)
 	}
 	err := gos.Engine.Start(gos.cancelableSignal.ctx)
 	if errors.Is(err, engine.ErrAlreadyStarted) {
 		return err
+	}
+
+	// the engine waits for its workers, so no request is in flight
+	if cerr := gos.router.Close(); cerr != nil {
+		gos.logger.Errorf("failed to close downloaders: %v", cerr)
 	}
 
 	gos.lastErr = err
