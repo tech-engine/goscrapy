@@ -8,6 +8,15 @@ GoScrapy follows [semver](https://semver.org). While we are on v0.x, a minor rel
 
 From v1.0.0 onwards, everything exported outside `internal/` stays backward compatible until v2. The `_examples`, log messages and the TUI layout aren't covered by this.
 
+## v1.0.0-rc.1 (2026-12-06)
+
+The first release candidate for v1. Its API is what we plan to ship in v1.0.0, so please try it and tell us if anything should change before then.
+
+### Breaking changes
+
+- `ERR_DUPEFILTER_BLOCKED` has been removed, use `ErrDupeFilterBlocked` instead.
+- `SCHEDULER_DEFAULT_WORKER_MULTIPLIER` has been removed, it was never used.
+
 ## v0.35.0 (2026-12-06)
 
 - Fixed the Firebase, Google Sheets and MongoDB pipelines panicking on the first item when they couldn't connect. They connect in `Open` now, so the error stops the engine and `Wait()` returns it.
