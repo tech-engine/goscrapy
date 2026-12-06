@@ -56,7 +56,16 @@ func (p *export2GSheet[OUT]) Close() {
 
 func (p *export2GSheet[OUT]) ProcessItem(item engine.IPipelineItem, original core.IOutput[OUT]) error {
 
-	records := original.RecordFlat()
+	keys := original.RecordKeys()
+	var records []any
+
+	for i, v := range original.RecordFlat() {
+		// csv:"-" fields aren't exported, e.g. the job
+		if keys[i] != "-" {
+			records = append(records, v)
+		}
+	}
+
 	row := &sheets.ValueRange{
 		Values: [][]any{records},
 	}

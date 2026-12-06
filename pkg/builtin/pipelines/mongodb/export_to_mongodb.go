@@ -63,6 +63,10 @@ func (p *export2MongoDB[OUT]) ProcessItem(item engine.IPipelineItem, original co
 	recordFlat := original.RecordFlat()
 
 	for i, key := range original.RecordKeys() {
+		// csv:"-" fields aren't exported, e.g. the job
+		if key == "-" {
+			continue
+		}
 		doc = append(doc, primitive.E{Key: key, Value: recordFlat[i]})
 	}
 
