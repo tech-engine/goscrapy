@@ -8,6 +8,12 @@ GoScrapy follows [semver](https://semver.org). While we are on v0.x, a minor rel
 
 From v1.0.0 onwards, everything exported outside `internal/` stays backward compatible until v2. The `_examples`, log messages and the TUI layout aren't covered by this.
 
+## v0.35.0 (2026-12-06)
+
+- Fixed the Firebase, Google Sheets and MongoDB pipelines panicking on the first item when they couldn't connect. They connect in `Open` now, so the error stops the engine and `Wait()` returns it.
+- Fixed the Google Sheets and MongoDB pipelines exporting fields tagged `csv:"-"`, like the job. Each sheet row got an extra value and each MongoDB document a `-` field.
+- The Firebase pipeline uses version 4 of the Firebase SDK, so regional database URLs (`*.firebasedatabase.app`) work too.
+
 ## v0.34.0 (2026-12-06)
 
 ### Breaking changes
