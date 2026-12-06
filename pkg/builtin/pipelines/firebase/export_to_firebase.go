@@ -5,8 +5,8 @@ import (
 	"fmt"
 	"log"
 
-	firebase "firebase.google.com/go"
-	"firebase.google.com/go/db"
+	firebase "firebase.google.com/go/v4"
+	"firebase.google.com/go/v4/db"
 	"github.com/tech-engine/goscrapy/pkg/core"
 	"github.com/tech-engine/goscrapy/pkg/engine"
 	"google.golang.org/api/option"
