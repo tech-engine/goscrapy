@@ -70,7 +70,7 @@ Instead of manually orchestrating retries, cookie isolation, or database handoff
 - 🍪 **Cookie Management** — Maintains separate cookie sessions per scraping target
 - 🔍 **CSS & XPath Selectors** — Flexible HTML parsing with chainable selectors
 - 📦 **Built-in Pipelines** — Export to CSV, JSON, MongoDB, Google Sheets, and Firebase out of the box
-- 🧩 **Built-in Middleware** — Plug in robust middlewares like Azure TLS and advanced Dupefilters
+- 🧩 **Built-in Middleware** — Plug in robust middlewares like advanced Dupefilters and downloaders like Azure TLS
 - 🎛️ **Telemetry & TUI** — Real-time terminal dashboard and global metrics monitoring
 - 🔌 **Extensible** — Every layer (Scheduler, WorkerPool, Engine) is swappable and extensible
 ## Examples
