@@ -371,7 +371,7 @@ func (s *Spider) Close(ctx context.Context) {
 
 ## Status Note
 
-**GoScrapy v1.0 is in release candidate.** The Core API is what we plan to ship in v1.0.0, please try it and tell us if anything should change before then. We welcome community use, feedback, and Pull Requests to help us shape the future of scraping in Go!
+**GoScrapy v1 is stable.** Everything exported outside `internal/` stays backward compatible until v2. We welcome community use, feedback, and Pull Requests to help us shape the future of scraping in Go!
 
 Check the [changelog](CHANGELOG.md) for what changed in each release and how we handle breaking changes.
 

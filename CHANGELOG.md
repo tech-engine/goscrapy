@@ -8,6 +8,10 @@ GoScrapy follows [semver](https://semver.org). While we are on v0.x, a minor rel
 
 From v1.0.0 onwards, everything exported outside `internal/` stays backward compatible until v2. The `_examples`, log messages and the TUI layout aren't covered by this.
 
+## v1.0.0 (2026-12-06)
+
+GoScrapy is stable. Everything exported outside `internal/` stays backward compatible until v2. Nothing changed since v1.0.0-rc.1.
+
 ## v1.0.0-rc.1 (2026-12-06)
 
 The first release candidate for v1. Its API is what we plan to ship in v1.0.0, so please try it and tell us if anything should change before then.
