@@ -3,6 +3,8 @@ package fingerprint_spoofing
 import (
 	"os"
 
+	// registers azuretls:// for DOWNLOADER_STEALTH
+	_ "github.com/tech-engine/goscrapy/downloader/azuretls"
 	"github.com/tech-engine/goscrapy/pkg/builtin/middlewares"
 	"github.com/tech-engine/goscrapy/pkg/builtin/pipelines/csv"
 	// "github.com/tech-engine/goscrapy/pkg/builtin/pipelines/json"
@@ -65,15 +67,12 @@ const PIPELINEMANAGER_OUTPUT_QUEUE_BUF_SIZE = ""
 // Default: 150
 const PIPELINEMANAGER_MAX_PROCESS_ITEM_CONCURRENCY = ""
 
-var azureTLSOpts = &middlewares.AzureTLSOptions{
-	Browser: "firefox",
-}
+// Named downloaders, used with req.Downloader(name)
+const DOWNLOADER_STEALTH = "azuretls://?profile=firefox"
 
 // Middlewares here
 // Executed in reverse order from bottom to top.
-// AzureTLS must stay first as it doesn't call the next middleware
 var MIDDLEWARES = []middlewaremanager.Middleware{
-	middlewares.AzureTLS(azureTLSOpts),
 	middlewares.Retry(),
 	// middlewares.MultiCookieJar, // disable when using azureTLS as azureTLS handles cookie management
 	middlewares.DupeFilter(),
@@ -123,6 +122,7 @@ func init() {
 		"PIPELINEMANAGER_ITEM_SIZE":                    PIPELINEMANAGER_ITEM_SIZE,
 		"PIPELINEMANAGER_OUTPUT_QUEUE_BUF_SIZE":        PIPELINEMANAGER_OUTPUT_QUEUE_BUF_SIZE,
 		"PIPELINEMANAGER_MAX_PROCESS_ITEM_CONCURRENCY": PIPELINEMANAGER_MAX_PROCESS_ITEM_CONCURRENCY,
+		"DOWNLOADER_STEALTH":                           DOWNLOADER_STEALTH,
 	}
 
 	for key, value := range settings {
