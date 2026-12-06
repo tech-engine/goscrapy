@@ -18,6 +18,7 @@ import (
 	"github.com/tech-engine/goscrapy/pkg/engine"
 	"github.com/tech-engine/goscrapy/pkg/logger"
 	"github.com/tech-engine/goscrapy/pkg/middlewaremanager"
+	"github.com/tech-engine/goscrapy/pkg/scheduler"
 )
 
 type collectPipeline struct {
@@ -121,6 +122,148 @@ func TestAppWaitAfterIdle(t *testing.T) {
 	require.NoError(t, ctx.Err(), "Wait(true) should return when already idle")
 
 	require.Len(t, pipeline.items, 1)
+}
+
+// idleSpider schedules one more request the first time it goes idle
+type idleSpider struct {
+	testSpider
+	more atomic.Bool
+}
+
+func (s *idleSpider) Idle(ctx context.Context) {
+	if !s.more.Swap(true) {
+		s.Parse(s.Request(ctx).Url(s.url), s.parse)
+	}
+}
+
+func TestAppWaitIdleSchedules(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		fmt.Fprint(w, "rick")
+	}))
+	t.Cleanup(srv.Close)
+
+	app, err := New[*testutils.DummyRecord](&Config{Logger: logger.NewNoopLogger()})
+	require.NoError(t, err)
+
+	pipeline := &collectPipeline{}
+	app.WithPipelines(pipeline)
+	app.RegisterSpider(&idleSpider{testSpider: testSpider{ICoreSpider: app, url: srv.URL}})
+
+	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
+	defer cancel()
+
+	go app.Start(ctx)
+	require.NoError(t, app.Wait(true))
+	require.NoError(t, ctx.Err(), "Wait(true) should return once idle")
+
+	assert.Len(t, pipeline.items, 2, "Wait(true) must not exit when Idle schedules more")
+}
+
+// sharedQueue stands in for a queue shared by processes, e.g. Redis
+type sharedQueue struct {
+	mu       sync.Mutex
+	tasks    []scheduler.QueuedTask
+	inflight int64
+}
+
+func (q *sharedQueue) Pending(context.Context) (int64, error) {
+	q.mu.Lock()
+	defer q.mu.Unlock()
+	return int64(len(q.tasks)) + q.inflight, nil
+}
+
+// queueView is one process's view of a sharedQueue, it only pushes when pull is false
+type queueView struct {
+	*sharedQueue
+	pull bool
+}
+
+func (v *queueView) Push(_ context.Context, task scheduler.QueuedTask) error {
+	v.mu.Lock()
+	defer v.mu.Unlock()
+	v.tasks = append(v.tasks, task)
+	return nil
+}
+
+func (v *queueView) Pull(ctx context.Context) (scheduler.QueuedTask, core.TaskHandle, error) {
+	for {
+		if v.pull {
+			v.mu.Lock()
+			if len(v.tasks) > 0 {
+				task := v.tasks[0]
+				v.tasks = v.tasks[1:]
+				v.inflight++
+				v.mu.Unlock()
+				return task, task, nil
+			}
+			v.mu.Unlock()
+		}
+
+		select {
+		case <-ctx.Done():
+			return scheduler.QueuedTask{}, nil, ctx.Err()
+		case <-time.After(10 * time.Millisecond):
+		}
+	}
+}
+
+func (v *queueView) Ack(context.Context, core.TaskHandle) error {
+	v.mu.Lock()
+	defer v.mu.Unlock()
+	v.inflight--
+	return nil
+}
+
+func (v *queueView) Nack(_ context.Context, handle core.TaskHandle) error {
+	v.mu.Lock()
+	defer v.mu.Unlock()
+	v.inflight--
+	v.tasks = append(v.tasks, handle.(scheduler.QueuedTask))
+	return nil
+}
+
+func TestAppWaitSharedQueue(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		fmt.Fprint(w, "rick")
+	}))
+	t.Cleanup(srv.Close)
+
+	queue := &sharedQueue{}
+	newApp := func(pull bool) (*App[*testutils.DummyRecord], *collectPipeline) {
+		app, err := New[*testutils.DummyRecord](&Config{
+			Logger:    logger.NewNoopLogger(),
+			TaskQueue: &queueView{sharedQueue: queue, pull: pull},
+		})
+		require.NoError(t, err)
+
+		pipeline := &collectPipeline{}
+		app.WithPipelines(pipeline)
+		app.RegisterSpider(&testSpider{ICoreSpider: app, url: srv.URL})
+		return app, pipeline
+	}
+
+	// the seeder never pulls, so the worker runs its request too
+	seeder, seeded := newApp(false)
+	worker, worked := newApp(true)
+
+	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
+	defer cancel()
+
+	go seeder.Start(ctx)
+	require.Eventually(t, func() bool {
+		n, _ := queue.Pending(ctx)
+		return n == 1
+	}, 5*time.Second, 10*time.Millisecond)
+	go worker.Start(ctx)
+
+	seederErr := make(chan error, 1)
+	go func() { seederErr <- seeder.Wait(true) }()
+	require.NoError(t, worker.Wait(true))
+	require.NoError(t, <-seederErr)
+	require.NoError(t, ctx.Err(), "both should exit once the shared queue is done")
+
+	assert.Empty(t, seeded.items)
+	assert.Len(t, worked.items, 2, "the worker must not exit before the seeder's request is done")
 }
 
 func TestAppWaitCancel(t *testing.T) {

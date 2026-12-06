@@ -208,12 +208,23 @@ func (q *redisTaskQueue) Nack(ctx context.Context, handle engine.TaskHandle) err
 		return fmt.Errorf("invalid redis task handle")
 	}
 
-	// move back from active to main queue immediately
-	pipe := q.client.Pipeline()
+	// move back from active to main queue immediately, in one transaction so Pending never misses it
+	pipe := q.client.TxPipeline()
 	pipe.ZRem(ctx, q.activeKey, taskID)
 	pipe.LPush(ctx, q.queueKey, taskID)
 	_, err := pipe.Exec(ctx)
 	return err
+}
+
+// Pending lets every process know when the crawl is done, it counts queued and active tasks in one transaction
+func (q *redisTaskQueue) Pending(ctx context.Context) (int64, error) {
+	pipe := q.client.TxPipeline()
+	queued := pipe.LLen(ctx, q.queueKey)
+	active := pipe.ZCard(ctx, q.activeKey)
+	if _, err := pipe.Exec(ctx); err != nil {
+		return 0, err
+	}
+	return queued.Val() + active.Val(), nil
 }
 
 // background goroutine to recover orphaned tasks

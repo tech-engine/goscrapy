@@ -26,6 +26,7 @@ type IEngine[OUT any] interface {
 	RegisterSpider(any) error
 	ActiveCount() int64
 	IsStarted() bool
+	IsIdle() bool
 	WithLogger(ILogger) IEngine[OUT]
 }
 

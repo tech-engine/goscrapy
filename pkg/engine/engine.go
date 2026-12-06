@@ -27,8 +27,13 @@ type Config[OUT any] struct {
 	Logger           core.ILogger
 	Signals          *signal.Bus[OUT]
 	ResultHandlers   uint
-	shutdownTimeout  time.Duration
+	// set when the task queue is shared across processes
+	TaskCounter     ITaskCounter
+	shutdownTimeout time.Duration
 }
+
+// how often a shared queue is checked while nothing runs locally
+const idleCheckInterval = time.Second
 
 type Engine[OUT any] struct {
 	scheduler        IScheduler
@@ -42,6 +47,11 @@ type Engine[OUT any] struct {
 	started          atomic.Bool
 	signals          *signal.Bus[OUT]
 	cbNameCache      sync.Map
+	taskCounter      ITaskCounter
+	// held by watchIdle while it decides, Schedule holds it for reading
+	idleMu sync.RWMutex
+	// last decision of watchIdle
+	idle atomic.Bool
 }
 
 func New[OUT any](config *Config[OUT]) (*Engine[OUT], error) {
@@ -84,6 +94,7 @@ func New[OUT any](config *Config[OUT]) (*Engine[OUT], error) {
 		resultHandlers:   config.ResultHandlers,
 		logger:           config.Logger,
 		signals:          config.Signals,
+		taskCounter:      config.TaskCounter,
 	}
 
 	if engine.resultHandlers == 0 {
@@ -130,6 +141,13 @@ func (e *Engine[OUT]) Start(ctx context.Context) error {
 	g.Go(func() error { return e.pipelineManager.Start(gCtx) })
 	g.Go(func() error { return e.scheduler.Start(gCtx) })
 	g.Go(func() error { return e.workerPool.Start(gCtx) })
+
+	if e.taskCounter != nil {
+		g.Go(func() error {
+			e.watchIdle(gCtx)
+			return nil
+		})
+	}
 
 	// track activity during open to prevent premature idle
 	e.activeCount.Add(1)
@@ -180,11 +198,16 @@ func (e *Engine[OUT]) Start(ctx context.Context) error {
 					continue
 				}
 
+				// a shared queue counts it until here, maybe scheduled by another process
+				if e.taskCounter != nil {
+					e.activeCount.Add(1)
+				}
+
 				if err := e.workerPool.Submit(gCtx, req, cbName, handle); err != nil {
 					if !errors.Is(err, context.Canceled) && !errors.Is(err, context.DeadlineExceeded) {
 						e.logger.Errorf("failed to submit task: %v", err)
 					}
-					// counted in Schedule
+					// counted in Schedule or when pulled
 					e.activeCount.Add(-1)
 					e.scheduler.Nack(handle)
 				}
@@ -250,7 +273,17 @@ func (e *Engine[OUT]) Schedule(req *core.Request, cb core.ResponseCallback) {
 	if !e.scheduler.IsActive() {
 		return
 	}
-	e.activeCount.Add(1)
+
+	// a shared queue counts it until it's pulled
+	counted := e.taskCounter == nil
+	if counted {
+		e.activeCount.Add(1)
+	} else {
+		// so watchIdle can't miss a request being pushed
+		e.idleMu.RLock()
+		defer e.idleMu.RUnlock()
+		defer e.idle.Store(false)
+	}
 
 	// we get or cache callback name
 	ptr := reflect.ValueOf(cb).Pointer()
@@ -264,7 +297,9 @@ func (e *Engine[OUT]) Schedule(req *core.Request, cb core.ResponseCallback) {
 	// schedule the request
 	if err := e.scheduler.Schedule(req, name.(string)); err != nil {
 		e.logger.Warnf("schedule rejected (further errors suppressed): %v", err)
-		e.activeCount.Add(-1)
+		if counted {
+			e.activeCount.Add(-1)
+		}
 	}
 }
 
@@ -339,8 +374,40 @@ func (e *Engine[OUT]) Dec() {
 }
 
 func (e *Engine[OUT]) checkIdle(ctx context.Context) {
-	if e.activeCount.Load() == 0 && e.started.Load() {
+	// watchIdle decides for a shared queue
+	if e.taskCounter == nil && e.IsIdle() {
 		e.signals.EmitSpiderIdle(ctx)
+	}
+}
+
+// watchIdle checks a shared queue while nothing runs locally, other processes may still add work
+func (e *Engine[OUT]) watchIdle(ctx context.Context) {
+	ticker := time.NewTicker(idleCheckInterval)
+	defer ticker.Stop()
+
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-ticker.C:
+		}
+
+		e.idleMu.Lock()
+		idle := e.activeCount.Load() == 0
+		if idle {
+			n, err := e.taskCounter.Pending(ctx)
+			if err != nil && ctx.Err() == nil {
+				e.logger.Warnf("failed to count pending tasks: %v", err)
+			}
+			idle = err == nil && n == 0
+		}
+		wasIdle := e.idle.Swap(idle)
+		e.idleMu.Unlock()
+
+		// once per idle period, handlers may schedule more
+		if idle && !wasIdle {
+			e.signals.EmitSpiderIdle(ctx)
+		}
 	}
 }
 
@@ -349,6 +416,14 @@ func (e *Engine[OUT]) ActiveCount() int64 { return e.activeCount.Load() }
 
 // IsStarted returns true if the engine has started
 func (e *Engine[OUT]) IsStarted() bool { return e.started.Load() }
+
+// IsIdle returns true if the engine has started and has no work left, in every process for a shared queue
+func (e *Engine[OUT]) IsIdle() bool {
+	if !e.started.Load() || e.activeCount.Load() != 0 {
+		return false
+	}
+	return e.taskCounter == nil || e.idle.Load()
+}
 
 func (e *Engine[OUT]) WithLogger(loggerIn core.ILogger) core.IEngine[OUT] {
 	loggerIn = logger.EnsureLogger(loggerIn)

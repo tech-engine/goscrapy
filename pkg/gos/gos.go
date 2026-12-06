@@ -134,6 +134,9 @@ func New[OUT any](configs ...*Config) (*App[OUT], error) {
 	pmCfg.Signals = appSignals
 	pm := pipelinemanager.New(pmCfg)
 
+	// a shared queue knows the work left in every process
+	counter, _ := config.TaskQueue.(engine.ITaskCounter)
+
 	// create our engine
 	engCfg := &engine.Config[OUT]{
 		Scheduler:       sched,
@@ -141,6 +144,7 @@ func New[OUT any](configs ...*Config) (*App[OUT], error) {
 		PipelineManager: pm,
 		Signals:         appSignals,
 		Logger:          l.WithName("Engine"),
+		TaskCounter:     counter,
 	}
 
 	eng, err := engine.New(engCfg)
@@ -308,11 +312,15 @@ func (gos *App[OUT]) Wait(autoExit ...bool) error {
 				gos.cancelableSignal.cancel()
 			}
 		})
-		// auto exit when idle
-		gos.OnSpiderIdle(func(ctx context.Context) { shutdown() })
+		// auto exit when idle, runs after the spider's Idle which may schedule more
+		gos.OnSpiderIdle(func(ctx context.Context) {
+			if gos.Engine.IsIdle() {
+				shutdown()
+			}
+		})
 
 		// engine may have gone idle before Wait was called
-		if gos.spiderOpened.Load() && gos.Engine.ActiveCount() == 0 {
+		if gos.spiderOpened.Load() && gos.Engine.IsIdle() {
 			shutdown()
 		}
 	} else {
