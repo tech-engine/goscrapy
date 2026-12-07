@@ -4,10 +4,7 @@ import (
 	"context"
 	"errors"
 	"net/url"
-	"os"
 	"os/exec"
-	"path/filepath"
-	"strings"
 	"testing"
 
 	cdpbrowser "github.com/chromedp/cdproto/browser"
@@ -37,8 +34,13 @@ func TestConformance(t *testing.T) {
 
 // the suite connects with cdp+ws to a browser started with a debugging port
 func TestConformanceRemote(t *testing.T) {
-	dir := t.TempDir()
-	opts := append(chromedp.DefaultExecAllocatorOptions[:], remote.WebSocket, chromedp.UserDataDir(dir))
+	// the address chrome prints, a profile dir to read it from can still be written to as the cleanup removes it
+	var addr string
+	dial := func(ctx context.Context, wsURL string) (chromedp.Transport, error) {
+		addr = wsURL
+		return remote.DialContext(ctx, wsURL)
+	}
+	opts := append(chromedp.DefaultExecAllocatorOptions[:], chromedp.WithDialer(dial))
 
 	// cleanups and not defers, the parallel subtests run after this func returns
 	allocCtx, allocCancel := chromedp.NewExecAllocator(context.Background(), opts...)
@@ -52,11 +54,11 @@ func TestConformanceRemote(t *testing.T) {
 		require.NoError(t, err)
 	}
 
-	port, err := os.ReadFile(filepath.Join(dir, "DevToolsActivePort"))
+	u, err := url.Parse(addr)
 	require.NoError(t, err)
 
-	first, _, _ := strings.Cut(string(port), "\n")
-	browsertest.Run(t, "cdp+ws://127.0.0.1:"+first)
+	// the bare address, so the driver finds the browser through /json/version
+	browsertest.Run(t, "cdp+ws://"+u.Host)
 }
 
 func TestSandboxOff(t *testing.T) {
