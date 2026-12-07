@@ -1,0 +1,530 @@
+// Package cdp is a goscrapy browser driver that drives Chrome over the DevTools protocol with chromedp.
+//
+// Import it and bind a browser to a name:
+//
+//	import _ "github.com/tech-engine/goscrapy/browser/cdp"
+//
+//	DOWNLOADER_BROWSER=cdp://local
+//	DOWNLOADER_BROWSER=cdp://local?headless=false&exec_path=/usr/bin/chromium
+//	DOWNLOADER_BROWSER=cdp+ws://127.0.0.1:9222
+//	DOWNLOADER_BROWSER=cdp+wss://host/path?token=XXX
+//
+// cdp://local launches Chrome, or Edge on Windows when Chrome isn't installed. cdp+ws and cdp+wss
+// connect to a running browser, with the query the browser package doesn't use.
+package cdp
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io/fs"
+	"net/http"
+	"net/url"
+	"os/exec"
+	"slices"
+	"strconv"
+	"strings"
+	"sync"
+	"time"
+	"unicode/utf8"
+
+	cdproto "github.com/chromedp/cdproto/cdp"
+	"github.com/chromedp/cdproto/emulation"
+	"github.com/chromedp/cdproto/fetch"
+	"github.com/chromedp/cdproto/network"
+	"github.com/chromedp/cdproto/target"
+	"github.com/chromedp/chromedp"
+	"github.com/chromedp/chromedp/kb"
+	"github.com/chromedp/chromedp/remote"
+	"github.com/tech-engine/goscrapy/browser"
+	"github.com/tech-engine/goscrapy/pkg/core"
+)
+
+func init() {
+	browser.Register("cdp", newLocal)
+	browser.Register("cdp+ws", newRemote)
+	browser.Register("cdp+wss", newRemote)
+}
+
+var resourceTypes = map[string]network.ResourceType{
+	"image":      network.ResourceTypeImage,
+	"media":      network.ResourceTypeMedia,
+	"font":       network.ResourceTypeFont,
+	"stylesheet": network.ResourceTypeStylesheet,
+}
+
+type driver struct {
+	// a remote browser's address, empty for a local one
+	addr string
+	opts []chromedp.ExecAllocatorOption
+}
+
+func newLocal(dsn *url.URL) (browser.Driver, error) {
+	if dsn.Host != "local" || dsn.User != nil || dsn.Path != "" {
+		return nil, errors.New("cdp: a local browser is cdp://local, options go in the query")
+	}
+
+	query, err := url.ParseQuery(dsn.RawQuery)
+	if err != nil {
+		return nil, fmt.Errorf("cdp: %w", err)
+	}
+
+	d := &driver{opts: slices.Clone(chromedp.DefaultExecAllocatorOptions[:])}
+	for key, values := range query {
+		value := values[len(values)-1]
+		switch key {
+		case "headless":
+			headless, err := strconv.ParseBool(value)
+			if err != nil {
+				return nil, fmt.Errorf("cdp: invalid headless: %w", err)
+			}
+			if !headless {
+				d.opts = append(d.opts, chromedp.VisibleWindow)
+			}
+		case "exec_path":
+			d.opts = append(d.opts, chromedp.ExecPath(value))
+		default:
+			return nil, fmt.Errorf("cdp: unknown option %q", key)
+		}
+	}
+	return d, nil
+}
+
+func newRemote(dsn *url.URL) (browser.Driver, error) {
+	if dsn.Host == "" {
+		return nil, errors.New("cdp: the dsn has no host")
+	}
+
+	u := *dsn
+	u.Scheme = strings.TrimPrefix(dsn.Scheme, "cdp+")
+	return &driver{addr: u.String()}, nil
+}
+
+func (d *driver) Open(ctx context.Context) (browser.Backend, error) {
+	// the browser outlives ctx, which only bounds the start
+	var allocCtx context.Context
+	var allocCancel context.CancelFunc
+	if d.addr != "" {
+		allocCtx, allocCancel = remote.NewAllocator(context.WithoutCancel(ctx), d.addr)
+	} else {
+		allocCtx, allocCancel = chromedp.NewExecAllocator(context.WithoutCancel(ctx), d.opts...)
+	}
+
+	browserCtx, browserCancel := chromedp.NewContext(allocCtx)
+	b := &backend{ctx: browserCtx, cancel: func() {
+		browserCancel()
+		allocCancel()
+	}}
+
+	if err := start(ctx, browserCtx); err != nil {
+		b.cancel()
+		// no browser to launch, retrying won't find one
+		if errors.Is(err, exec.ErrNotFound) || errors.Is(err, fs.ErrNotExist) {
+			return nil, core.Permanent(err)
+		}
+		return nil, err
+	}
+	return b, nil
+}
+
+// start runs the first actions of cctx, the browser or tab they open lives as long as cctx and not ctx
+func start(ctx, cctx context.Context, actions ...chromedp.Action[chromedp.Void]) error {
+	errc := make(chan error, 1)
+	go func() { errc <- chromedp.Do(cctx, actions...) }()
+
+	select {
+	case err := <-errc:
+		return err
+	case <-ctx.Done():
+		return ctx.Err()
+	}
+}
+
+type backend struct {
+	ctx    context.Context
+	cancel func()
+}
+
+func (b *backend) NewPage(ctx context.Context, opts browser.PageOptions) (browser.PageDriver, error) {
+	proxy, err := url.Parse(opts.Proxy)
+	if err != nil {
+		// the error would show the password
+		return nil, core.Permanent(errors.New("cdp: invalid proxy url"))
+	}
+
+	p := &page{
+		capture:  opts.Capture,
+		user:     proxy.User,
+		inflight: make(map[network.RequestID]struct{}),
+		pending:  make(map[network.RequestID]*captured),
+		answered: make(map[fetch.RequestID]struct{}),
+	}
+
+	for _, t := range opts.Block {
+		p.block = append(p.block, resourceTypes[t])
+	}
+
+	// a context of its own, the proxy is set per browser context
+	proxy.User = nil
+	p.ctx, p.cancel = chromedp.NewContext(b.ctx, chromedp.WithNewBrowserContext(func(params *target.CreateBrowserContextParams) {
+		if opts.Proxy != "" {
+			params.ProxyServer = proxy.String()
+		}
+	}))
+
+	if err := start(ctx, p.ctx, chromedp.Func(p.setup)); err != nil {
+		p.cancel()
+		return nil, err
+	}
+	return p, nil
+}
+
+func (b *backend) Close() error {
+	b.cancel()
+	return nil
+}
+
+type captured struct {
+	browser.Captured
+	// closed once the body is read
+	done chan struct{}
+}
+
+type page struct {
+	ctx     context.Context
+	cancel  context.CancelFunc
+	target  *chromedp.Target
+	capture func(string) bool
+	block   []network.ResourceType
+	user    *url.Userinfo
+
+	mu       sync.Mutex
+	inflight map[network.RequestID]struct{}
+	activity time.Time
+	pending  map[network.RequestID]*captured
+	captured []*captured
+	answered map[fetch.RequestID]struct{}
+}
+
+func (p *page) setup(ctx context.Context, t *chromedp.Target) error {
+	p.target = t
+	if err := chromedp.Listen(ctx, p.onEvent); err != nil {
+		return err
+	}
+
+	if len(p.block) == 0 && p.user == nil {
+		return nil
+	}
+
+	params := fetch.EnableParams{}
+	if p.user != nil {
+		// the proxy's challenge is only answered with every request paused
+		params.HandleAuthRequests = new(true)
+	} else {
+		for _, rt := range p.block {
+			params.Patterns = append(params.Patterns, &fetch.RequestPattern{ResourceType: rt})
+		}
+	}
+
+	_, err := cdproto.Call(ctx, t, fetch.Enable, params)
+	return err
+}
+
+// onEvent runs on the tab's reader, so commands go to another goroutine
+func (p *page) onEvent(ev any) {
+	switch ev := ev.(type) {
+	case *network.EventRequestWillBeSent:
+		p.mu.Lock()
+		p.inflight[ev.RequestID] = struct{}{}
+		p.activity = time.Now()
+		p.mu.Unlock()
+	case *network.EventResponseReceived:
+		if p.capture != nil && p.capture(ev.Response.URL) {
+			p.mu.Lock()
+			p.pending[ev.RequestID] = &captured{Captured: browser.Captured{
+				URL:    ev.Response.URL,
+				Status: int(ev.Response.Status),
+				Header: httpHeader(ev.Response.Headers),
+			}}
+			p.mu.Unlock()
+		}
+	case *network.EventLoadingFinished:
+		p.finish(ev.RequestID, true)
+	case *network.EventLoadingFailed:
+		p.finish(ev.RequestID, false)
+	case *fetch.EventRequestPaused:
+		go p.paused(ev)
+	case *fetch.EventAuthRequired:
+		go p.auth(ev)
+	}
+}
+
+func (p *page) finish(id network.RequestID, loaded bool) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+
+	delete(p.inflight, id)
+	p.activity = time.Now()
+
+	c, ok := p.pending[id]
+	if !ok {
+		return
+	}
+	delete(p.pending, id)
+
+	if loaded {
+		c.done = make(chan struct{})
+		p.captured = append(p.captured, c)
+		go p.readBody(id, c)
+	}
+}
+
+func (p *page) readBody(id network.RequestID, c *captured) {
+	defer close(c.done)
+	// a page closed meanwhile leaves the body empty
+	if res, err := cdproto.Call(p.ctx, p.target, network.GetResponseBody, network.GetResponseBodyParams{RequestID: id}); err == nil {
+		c.Body = res.Body
+	}
+}
+
+// errors are left out, they only come from a page being closed
+func (p *page) paused(ev *fetch.EventRequestPaused) {
+	if slices.Contains(p.block, ev.ResourceType) {
+		cdproto.Call(p.ctx, p.target, fetch.FailRequest, fetch.FailRequestParams{
+			RequestID:   ev.RequestID,
+			ErrorReason: network.ErrorReasonBlockedByClient,
+		})
+		return
+	}
+	cdproto.Call(p.ctx, p.target, fetch.ContinueRequest, fetch.ContinueRequestParams{RequestID: ev.RequestID})
+}
+
+func (p *page) auth(ev *fetch.EventAuthRequired) {
+	// answered once, wrong credentials would be asked for again and again
+	p.mu.Lock()
+	_, again := p.answered[ev.RequestID]
+	p.answered[ev.RequestID] = struct{}{}
+	p.mu.Unlock()
+
+	resp := &fetch.AuthChallengeResponse{Response: fetch.AuthChallengeResponseResponseCancelAuth}
+	if !again && p.user != nil && ev.AuthChallenge.Source == fetch.AuthChallengeSourceProxy {
+		pass, _ := p.user.Password()
+		resp = &fetch.AuthChallengeResponse{
+			Response: fetch.AuthChallengeResponseResponseProvideCredentials,
+			Username: p.user.Username(),
+			Password: pass,
+		}
+	}
+
+	cdproto.Call(p.ctx, p.target, fetch.ContinueWithAuth, fetch.ContinueWithAuthParams{
+		RequestID:             ev.RequestID,
+		AuthChallengeResponse: resp,
+	})
+}
+
+// run runs a in the page, ctx bounds it
+func run[T any](ctx context.Context, p *page, a chromedp.Action[T]) (T, error) {
+	actx, cancel := context.WithCancel(p.ctx)
+	defer cancel()
+	defer context.AfterFunc(ctx, cancel)()
+
+	v, err := chromedp.Run(actx, a)
+	if err != nil && ctx.Err() != nil {
+		// the cancel came from ctx, so report why ctx ended
+		return v, ctx.Err()
+	}
+	return v, err
+}
+
+func call[P, R any](c cdproto.Command[P, R], params P) chromedp.Action[chromedp.Void] {
+	return chromedp.Func(func(ctx context.Context, t *chromedp.Target) error {
+		_, err := cdproto.Call(ctx, t, c, params)
+		return err
+	})
+}
+
+func (p *page) Navigate(ctx context.Context, u string, header http.Header) (*browser.Document, error) {
+	var setup []chromedp.Action[chromedp.Void]
+
+	// the override also changes navigator.userAgent
+	if ua := header.Get("User-Agent"); ua != "" {
+		setup = append(setup, call(emulation.SetUserAgentOverride, emulation.SetUserAgentOverrideParams{UserAgent: ua}))
+	}
+
+	if raw := header.Values("Cookie"); len(raw) > 0 {
+		cookies, err := http.ParseCookie(strings.Join(raw, "; "))
+		if err != nil {
+			return nil, core.Permanent(fmt.Errorf("cdp: %w", err))
+		}
+
+		params := network.SetCookiesParams{}
+		for _, c := range cookies {
+			params.Cookies = append(params.Cookies, &network.CookieParam{Name: c.Name, Value: c.Value, URL: u, Path: "/"})
+		}
+		setup = append(setup, call(network.SetCookies, params))
+	}
+
+	extra := network.Headers{}
+	for key, values := range header {
+		switch http.CanonicalHeaderKey(key) {
+		// the browser sets these itself
+		case "User-Agent", "Cookie", "Host", "Content-Length", "Connection", "Accept-Encoding":
+			continue
+		}
+		extra[key] = strings.Join(values, ", ")
+	}
+
+	if len(extra) > 0 {
+		setup = append(setup, call(network.SetExtraHTTPHeaders, network.SetExtraHTTPHeadersParams{Headers: extra}))
+	}
+
+	if _, err := run(ctx, p, chromedp.Steps(setup...)); err != nil {
+		return nil, err
+	}
+
+	resp, err := run(ctx, p, chromedp.NavigateResponse(u))
+	if err != nil {
+		return nil, err
+	}
+
+	if resp == nil {
+		return nil, errors.New("cdp: no response for the page")
+	}
+	return &browser.Document{Status: int(resp.Status), Header: httpHeader(resp.Headers)}, nil
+}
+
+func (p *page) WaitVisible(ctx context.Context, sel string) error {
+	_, err := run(ctx, p, chromedp.WaitVisible(chromedp.CSS(sel)))
+	return err
+}
+
+func (p *page) WaitReady(ctx context.Context, sel string) error {
+	_, err := run(ctx, p, chromedp.WaitReady(chromedp.CSS(sel)))
+	return err
+}
+
+func (p *page) WaitIdle(ctx context.Context, d time.Duration) error {
+	// quiet for d from now on, a request a step just caused may not have started yet
+	start := time.Now()
+
+	tick := time.NewTicker(50 * time.Millisecond)
+	defer tick.Stop()
+
+	for {
+		p.mu.Lock()
+		last := p.activity
+		idle := len(p.inflight) == 0
+		p.mu.Unlock()
+
+		if last.Before(start) {
+			last = start
+		}
+
+		if idle && time.Since(last) >= d {
+			return nil
+		}
+
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		case <-tick.C:
+		}
+	}
+}
+
+func (p *page) Visible(ctx context.Context, sel string) (bool, error) {
+	q, _ := json.Marshal(sel)
+	return run(ctx, p, chromedp.Evaluate[bool](fmt.Sprintf(`(e => !!e && e.checkVisibility({visibilityProperty: true}))(document.querySelector(%s))`, q)))
+}
+
+func (p *page) Click(ctx context.Context, sel string) error {
+	_, err := run(ctx, p, chromedp.Click(chromedp.CSS(sel)))
+	return err
+}
+
+func (p *page) Type(ctx context.Context, sel, text string) error {
+	_, err := run(ctx, p, chromedp.SendKeys(chromedp.CSS(sel), text))
+	return err
+}
+
+// keyNames maps names such as Enter or ArrowDown to the runes kb encodes them from
+var keyNames = sync.OnceValue(func() map[string]rune {
+	names := make(map[string]rune, len(kb.Keys))
+	for r, k := range kb.Keys {
+		if old, ok := names[k.Key]; !ok || r < old {
+			names[k.Key] = r
+		}
+	}
+	return names
+})
+
+func (p *page) Press(ctx context.Context, key string) error {
+	r, ok := keyNames()[key]
+	if !ok {
+		if utf8.RuneCountInString(key) != 1 {
+			return core.Permanent(fmt.Errorf("cdp: unknown key %q", key))
+		}
+		r, _ = utf8.DecodeRuneInString(key)
+	}
+
+	_, err := run(ctx, p, chromedp.KeyEvent(string(r)))
+	return err
+}
+
+func (p *page) Eval(ctx context.Context, js string) error {
+	_, err := run(ctx, p, chromedp.Evaluate[chromedp.Void](js, chromedp.EvalAwaitPromise))
+	return err
+}
+
+func (p *page) HTML(ctx context.Context) ([]byte, error) {
+	html, err := run(ctx, p, chromedp.Evaluate[string]("document.documentElement.outerHTML"))
+	return []byte(html), err
+}
+
+func (p *page) Screenshot(ctx context.Context) ([]byte, error) {
+	// 100 makes it a PNG
+	return run(ctx, p, chromedp.FullScreenshot(100))
+}
+
+func (p *page) URL(ctx context.Context) (string, error) {
+	return run(ctx, p, chromedp.Location())
+}
+
+func (p *page) Captured(ctx context.Context) ([]browser.Captured, error) {
+	p.mu.Lock()
+	kept := slices.Clone(p.captured)
+	p.mu.Unlock()
+
+	var out []browser.Captured
+	for _, c := range kept {
+		select {
+		case <-c.done:
+		case <-ctx.Done():
+			return nil, ctx.Err()
+		}
+		out = append(out, c.Captured)
+	}
+	return out, nil
+}
+
+// Close closes the tab and disposes of its browser context
+func (p *page) Close() error {
+	p.cancel()
+	return nil
+}
+
+func httpHeader(h network.Headers) http.Header {
+	header := make(http.Header, len(h))
+	for key, v := range h {
+		s, ok := v.(string)
+		if !ok {
+			continue
+		}
+		// repeated headers come joined with \n
+		for line := range strings.SplitSeq(s, "\n") {
+			header.Add(key, line)
+		}
+	}
+	return header
+}
