@@ -10,6 +10,8 @@ import (
 	"strings"
 	"testing"
 
+	cdpbrowser "github.com/chromedp/cdproto/browser"
+	cdproto "github.com/chromedp/cdproto/cdp"
 	"github.com/chromedp/chromedp"
 	"github.com/chromedp/chromedp/remote"
 	"github.com/stretchr/testify/assert"
@@ -57,6 +59,23 @@ func TestConformanceRemote(t *testing.T) {
 	browsertest.Run(t, "cdp+ws://127.0.0.1:"+first)
 }
 
+func TestSandboxOff(t *testing.T) {
+	d, err := newLocal(&url.URL{Scheme: "cdp", Host: "local", RawQuery: "sandbox=false"})
+	require.NoError(t, err)
+
+	b, err := d.Open(t.Context())
+	if core.IsPermanent(err) {
+		t.Skipf("no browser: %v", err)
+	}
+	require.NoError(t, err)
+	defer b.Close()
+
+	// the browser answers this as it runs with --enable-automation
+	res, err := cdproto.Call(t.Context(), chromedp.FromContext(b.(*backend).ctx).Browser, cdpbrowser.GetBrowserCommandLine, cdproto.Empty{})
+	require.NoError(t, err)
+	assert.Contains(t, res.Arguments, "--no-sandbox")
+}
+
 func TestMissingBrowser(t *testing.T) {
 	d, err := newLocal(&url.URL{Scheme: "cdp", Host: "local", RawQuery: "exec_path=" + url.QueryEscape(t.TempDir()+"/missing")})
 	require.NoError(t, err)
@@ -80,6 +99,7 @@ func TestDSN(t *testing.T) {
 
 	for dsn, msg := range map[string]string{
 		"cdp://local?headless=maybe": "cdp: invalid headless",
+		"cdp://local?sandbox=maybe":  "cdp: invalid sandbox",
 		"cdp://local?profile=x":      `cdp: unknown option "profile"`,
 		"cdp://chrome":               "cdp: a local browser is cdp://local",
 		"cdp:local":                  "cdp: a local browser is cdp://local",

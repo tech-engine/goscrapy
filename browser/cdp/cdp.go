@@ -9,7 +9,8 @@
 //	DOWNLOADER_BROWSER=cdp+ws://127.0.0.1:9222
 //	DOWNLOADER_BROWSER=cdp+wss://host/path?token=XXX
 //
-// cdp://local launches Chrome, or Edge on Windows when Chrome isn't installed. cdp+ws and cdp+wss
+// cdp://local launches Chrome, or Edge on Windows when Chrome isn't installed. sandbox=false turns
+// Chrome's sandbox off, which it can't start as root, e.g. in a container. cdp+ws and cdp+wss
 // connect to a running browser, with the query the browser package doesn't use.
 package cdp
 
@@ -84,6 +85,14 @@ func newLocal(dsn *url.URL) (browser.Driver, error) {
 			}
 		case "exec_path":
 			d.opts = append(d.opts, chromedp.ExecPath(value))
+		case "sandbox":
+			sandbox, err := strconv.ParseBool(value)
+			if err != nil {
+				return nil, fmt.Errorf("cdp: invalid sandbox: %w", err)
+			}
+			if !sandbox {
+				d.opts = append(d.opts, chromedp.NoSandbox)
+			}
 		default:
 			return nil, fmt.Errorf("cdp: unknown option %q", key)
 		}
