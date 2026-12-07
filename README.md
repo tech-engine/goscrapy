@@ -71,6 +71,7 @@ Instead of manually orchestrating retries, cookie isolation, or database handoff
 - 🔍 **CSS & XPath Selectors** — Flexible HTML parsing with chainable selectors
 - 📦 **Built-in Pipelines** — Export to CSV, JSON, MongoDB, Google Sheets, and Firebase out of the box
 - 🧩 **Built-in Middleware** — Plug in robust middlewares like advanced Dupefilters and downloaders like Azure TLS
+- 🌐 **Browser Rendering** — Render JavaScript pages in Chrome, locally or on a hosted browser
 - 🎛️ **Telemetry & TUI** — Real-time terminal dashboard and global metrics monitoring
 - 🔌 **Extensible** — Every layer (Scheduler, WorkerPool, Engine) is swappable and extensible
 ## Examples
@@ -82,6 +83,7 @@ For practical examples and real-world use cases, check the [_examples](./_exampl
 - [Books to Scrape](./_examples/books.toscrape.com) — Standard scraping example for a book catalog.
 - [TUI Stats Integration](./_examples/with_tui_stats) — Example showing how to use the built-in TUI for real-time monitoring.
 - [Fingerprint Spoofing](./_examples/fingerprint_spoofing) — advanced usage for bypassing bot detection.
+- [JS Rendering](./_examples/js_rendering) — Scrapes pages that build their content with JavaScript, rendered in a browser.
 
 ## Architecture
 
@@ -210,6 +212,58 @@ func (s *Spider) parse(ctx context.Context, resp core.IResponseReader) {
     s.Yield(&book)
 }
 ```
+
+## Browser Rendering
+
+Some pages build their content with JavaScript. GoScrapy can render them in a browser first, so selectors and Gosm see the page as a user does. Rendering lives in its own modules, so GoScrapy doesn't depend on a browser library unless you use one.
+
+```sh
+go get github.com/tech-engine/goscrapy/browser github.com/tech-engine/goscrapy/browser/cdp
+```
+
+Bind a browser like any other downloader, in `settings.go`:
+
+```go
+import _ "github.com/tech-engine/goscrapy/browser/cdp"
+
+// launches Chrome, or Edge on Windows
+const DOWNLOADER_BROWSER = "cdp://local"
+```
+
+Then declare once what a page needs, and render requests with it:
+
+```go
+var quotesPage = browser.Steps().
+    WaitFor(".quote").
+    ClickIfVisible("#cookie-accept").
+    ScrollDown(3).
+    Screenshot().
+    Capture("*/api/*")
+
+func (s *Spider) Open(ctx context.Context) {
+    req := s.Request(ctx).Url("https://quotes.toscrape.com/js/")
+    s.Parse(quotesPage.Render(req), s.parse)
+}
+
+func (s *Spider) parse(ctx context.Context, resp core.IResponseReader) {
+    // resp is the rendered page, selectors and Gosm work as usual
+
+    if r, ok := browser.ResultFrom(resp); ok {
+        _ = r.Screenshots // PNGs, in step order
+        _ = r.Captured    // responses matched by Capture, e.g. the page's API calls
+    }
+}
+```
+
+Steps run in order: `WaitFor`, `WaitReady`, `WaitIdle`, `Sleep`, `Click`, `ClickIfVisible`, `Type`, `Press`, `ScrollDown`, `Eval` and `Screenshot`. `Capture`, `Block` and `Timeout` cover the whole render. A spec is a value, so it's safe to share and extend, e.g. `quotesPage.Click("#more")`. Each render gets its own browser context, so `req.Proxy` works per request and cookies don't carry over.
+
+| DSN | |
+|---|---|
+| `cdp://local` | Launches a local browser. Takes `headless=false`, `exec_path=/path/to/chrome` and `sandbox=false`, which Chrome needs as root, e.g. in Docker |
+| `cdp+ws://127.0.0.1:9222` | A browser started with `--remote-debugging-port=9222` |
+| `cdp+wss://host?token=...` | A hosted browser, the query is passed on as it is |
+
+Every DSN also takes `max_pages` (default 4), `page_timeout` (45s), `retire_after` (pages before the browser is restarted, 0 never) and `block` (e.g. `image,font`). See the [JS Rendering example](./_examples/js_rendering).
  
 ## Getting Started
 
