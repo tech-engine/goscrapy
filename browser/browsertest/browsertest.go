@@ -1,0 +1,354 @@
+// Package browsertest checks a browser driver against what the browser package relies on.
+//
+//	func TestConformance(t *testing.T) {
+//		browsertest.Run(t, "cdp://local")
+//	}
+package browsertest
+
+import (
+	"bytes"
+	"context"
+	"encoding/base64"
+	"errors"
+	"fmt"
+	"html"
+	"net/http"
+	"net/http/httptest"
+	"strings"
+	"sync/atomic"
+	"testing"
+	"time"
+
+	"github.com/tech-engine/goscrapy/browser"
+	"github.com/tech-engine/goscrapy/pkg/core"
+	"github.com/tech-engine/goscrapy/pkg/executor"
+	httpnative "github.com/tech-engine/goscrapy/pkg/executor_adapters/http_native"
+	"github.com/tech-engine/goscrapy/pkg/worker"
+)
+
+// proxy credentials the fixture server asks for
+const proxyAuth = "user:pass"
+
+var pages = map[string]string{
+	"/script": `<div id="out"></div>
+<script>document.getElementById("out").innerHTML = '<p class="item">from script</p>'</script>`,
+
+	"/xhr": `<div id="out"></div>
+<script>setTimeout(() => fetch("/api/items").then(r => r.json()).then(d => {
+	document.getElementById("out").innerHTML = '<p class="late">' + d.items.join(",") + '</p>'
+}), 200)</script>`,
+
+	"/ready": `<div id="out"></div>
+<script>setTimeout(() => document.getElementById("out").innerHTML = '<p id="ready" style="display:none">ready</p>', 200)</script>`,
+
+	"/click": `<button id="more" onclick="document.getElementById('out').innerHTML = '<p class=clicked>clicked</p>'">more</button>
+<div id="out"></div>`,
+
+	"/optional": `<button id="hidden" style="display:none" onclick="document.body.dataset.clicked = 'yes'">hidden</button>`,
+
+	"/form": `<input id="q" oninput="document.getElementById('echo').textContent = this.value">
+<p id="echo"></p><p id="key"></p>
+<script>document.addEventListener("keydown", e => { if (e.key === "Enter") document.getElementById("key").textContent = "enter" })</script>`,
+
+	"/scroll": `<div id="items"><div class="item" style="height:2000px">1</div></div>
+<script>let loading = false
+window.addEventListener("scroll", () => {
+	if (loading || innerHeight + scrollY < document.documentElement.scrollHeight - 10) return
+	loading = true
+	fetch("/api/items").then(r => r.text()).then(() => {
+		const item = document.createElement("div")
+		item.className = "item"
+		item.style.height = "2000px"
+		document.getElementById("items").append(item)
+		loading = false
+	})
+})</script>`,
+
+	"/image": `<img src="/image.svg">`,
+
+	"/eval": `<p>eval</p>`,
+
+	"/cookie": `<script>document.cookie = "leak=1; path=/"</script>`,
+}
+
+type suite struct {
+	exec    *executor.Executor
+	srv     *httptest.Server
+	images  atomic.Int32
+	proxied atomic.Int32
+}
+
+// Run renders fixture pages with the driver behind dsn, served by httptest. Requests sent through
+// a proxy hit the same server, so a page at http://fixture.test only loads through req.Proxy.
+func Run(t *testing.T, dsn string) {
+	p, err := browser.Open(dsn)
+	if err != nil {
+		t.Fatalf("browser.Open: %v", err)
+	}
+	t.Cleanup(func() {
+		if err := p.Close(); err != nil {
+			t.Errorf("Close: %v", err)
+		}
+	})
+
+	adapter, err := httpnative.NewAdapter(&httpnative.Config{Client: &http.Client{Transport: p}})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	exec, err := executor.New(&executor.Config{Adapter: adapter})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	s := &suite{exec: exec}
+	s.srv = httptest.NewServer(s)
+	t.Cleanup(s.srv.Close)
+
+	t.Run("Script", func(t *testing.T) {
+		t.Parallel()
+		resp, _ := s.render(t, browser.Steps(), s.request("/script"))
+		s.expect(t, resp, ".item", "from script")
+	})
+
+	t.Run("WaitFor", func(t *testing.T) {
+		t.Parallel()
+		resp, _ := s.render(t, browser.Steps().WaitFor(".late"), s.request("/xhr"))
+		s.expect(t, resp, ".late", "a,b")
+	})
+
+	t.Run("WaitReady", func(t *testing.T) {
+		t.Parallel()
+		resp, _ := s.render(t, browser.Steps().WaitReady("#ready"), s.request("/ready"))
+		s.expect(t, resp, "#ready", "ready")
+	})
+
+	t.Run("WaitIdle", func(t *testing.T) {
+		t.Parallel()
+		resp, _ := s.render(t, browser.Steps().WaitIdle(), s.request("/xhr"))
+		s.expect(t, resp, ".late", "a,b")
+	})
+
+	t.Run("Click", func(t *testing.T) {
+		t.Parallel()
+		resp, _ := s.render(t, browser.Steps().Click("#more").WaitFor(".clicked"), s.request("/click"))
+		s.expect(t, resp, ".clicked", "clicked")
+	})
+
+	t.Run("ClickIfVisible", func(t *testing.T) {
+		t.Parallel()
+		resp, _ := s.render(t, browser.Steps().ClickIfVisible("#absent").ClickIfVisible("#hidden"), s.request("/optional"))
+		if got := resp.Css("body").Attr("data-clicked"); len(got) != 0 {
+			t.Errorf("a hidden button was clicked")
+		}
+	})
+
+	t.Run("TypeAndPress", func(t *testing.T) {
+		t.Parallel()
+		resp, _ := s.render(t, browser.Steps().Type("#q", "goscrapy").Press("Enter"), s.request("/form"))
+		s.expect(t, resp, "#echo", "goscrapy")
+		s.expect(t, resp, "#key", "enter")
+	})
+
+	t.Run("ScrollDown", func(t *testing.T) {
+		t.Parallel()
+		resp, _ := s.render(t, browser.Steps().ScrollDown(3), s.request("/scroll"))
+		if got := len(resp.Css(".item").GetAll()); got != 4 {
+			t.Errorf("got %d items after 3 scrolls, want 4", got)
+		}
+	})
+
+	t.Run("Eval", func(t *testing.T) {
+		t.Parallel()
+		resp, _ := s.render(t, browser.Steps().Eval(`document.body.dataset.done = "yes"`), s.request("/eval"))
+		if got := resp.Css("body").Attr("data-done"); len(got) != 1 || got[0] != "yes" {
+			t.Errorf("body data-done is %q, want yes", got)
+		}
+	})
+
+	t.Run("Screenshot", func(t *testing.T) {
+		t.Parallel()
+		_, res := s.render(t, browser.Steps().Screenshot().Screenshot(), s.request("/script"))
+		if len(res.Screenshots) != 2 {
+			t.Fatalf("got %d screenshots, want 2", len(res.Screenshots))
+		}
+		for _, png := range res.Screenshots {
+			if !bytes.HasPrefix(png, []byte("\x89PNG\r\n\x1a\n")) {
+				t.Errorf("a screenshot isn't a PNG")
+			}
+		}
+	})
+
+	t.Run("Capture", func(t *testing.T) {
+		t.Parallel()
+		_, res := s.render(t, browser.Steps().WaitFor(".late").Capture("*/api/*"), s.request("/xhr"))
+		if len(res.Captured) != 1 {
+			t.Fatalf("got %d captured responses, want 1", len(res.Captured))
+		}
+
+		c := res.Captured[0]
+		if !strings.HasSuffix(c.URL, "/api/items") || c.Status != http.StatusOK {
+			t.Errorf("captured %s %d, want /api/items 200", c.URL, c.Status)
+		}
+		if got := c.Header.Get("Content-Type"); got != "application/json" {
+			t.Errorf("captured Content-Type %q, want application/json", got)
+		}
+		if string(c.Body) != `{"items":["a","b"]}` {
+			t.Errorf("captured body %q", c.Body)
+		}
+	})
+
+	t.Run("Redirect", func(t *testing.T) {
+		t.Parallel()
+		resp, _ := s.render(t, browser.Steps(), s.request("/redirect"))
+		if resp.StatusCode() != http.StatusOK || resp.Request().URL.Path != "/script" {
+			t.Errorf("got %d %s, want 200 /script", resp.StatusCode(), resp.Request().URL.Path)
+		}
+		s.expect(t, resp, ".item", "from script")
+	})
+
+	t.Run("NotFound", func(t *testing.T) {
+		t.Parallel()
+		resp, _ := s.render(t, browser.Steps(), s.request("/missing"))
+		if resp.StatusCode() != http.StatusNotFound {
+			t.Errorf("got status %d, want 404", resp.StatusCode())
+		}
+		s.expect(t, resp, ".status", "not found")
+	})
+
+	t.Run("Timeout", func(t *testing.T) {
+		t.Parallel()
+		start := time.Now()
+		req := browser.Steps().Timeout(500 * time.Millisecond).Render(s.request("/slow").Context(t.Context()))
+		err := s.exec.Execute(req, worker.NewResponse())
+		if !errors.Is(err, context.DeadlineExceeded) || core.IsPermanent(err) {
+			t.Errorf("got %v, want a deadline that can be retried", err)
+		}
+		if took := time.Since(start); took > 5*time.Second {
+			t.Errorf("took %s with a 500ms timeout", took)
+		}
+	})
+
+	t.Run("Block", func(t *testing.T) {
+		t.Parallel()
+		s.render(t, browser.Steps().Block("image"), s.request("/image"))
+		if got := s.images.Load(); got != 0 {
+			t.Fatalf("a blocked image was loaded %d times", got)
+		}
+
+		s.render(t, browser.Steps(), s.request("/image"))
+		if s.images.Load() == 0 {
+			t.Errorf("the image wasn't loaded without blocking")
+		}
+	})
+
+	t.Run("Headers", func(t *testing.T) {
+		t.Parallel()
+		req := s.request("/headers").
+			SetHeader("User-Agent", "goscrapy-test").
+			SetHeader("X-Test", "yes").
+			SetHeader("Cookie", "session=abc")
+
+		resp, _ := s.render(t, browser.Steps(), req)
+		s.expect(t, resp, "#ua", "goscrapy-test")
+		s.expect(t, resp, "#navigator-ua", "goscrapy-test")
+		s.expect(t, resp, "#x-test", "yes")
+		s.expect(t, resp, "#cookie", "session=abc")
+	})
+
+	t.Run("Isolation", func(t *testing.T) {
+		t.Parallel()
+		s.render(t, browser.Steps(), s.request("/cookie"))
+		resp, _ := s.render(t, browser.Steps(), s.request("/headers"))
+		s.expect(t, resp, "#cookie", "")
+	})
+
+	t.Run("Proxy", func(t *testing.T) {
+		t.Parallel()
+		host := strings.TrimPrefix(s.srv.URL, "http://")
+		req := (&core.Request{}).Url("http://fixture.test/script").Proxy("http://" + proxyAuth + "@" + host)
+
+		resp, _ := s.render(t, browser.Steps(), req)
+		s.expect(t, resp, ".item", "from script")
+		if s.proxied.Load() == 0 {
+			t.Errorf("the page didn't load through the proxy")
+		}
+	})
+}
+
+func (s *suite) request(path string) *core.Request {
+	return (&core.Request{}).Url(s.srv.URL + path)
+}
+
+// render renders req with spec like a spider would, through the executor
+func (s *suite) render(t *testing.T, spec browser.Spec, req *core.Request) (core.IResponseReader, *browser.Result) {
+	t.Helper()
+
+	resp := worker.NewResponse()
+	if err := s.exec.Execute(spec.Render(req.Context(t.Context())), resp); err != nil {
+		t.Fatalf("render %s: %v", req.URL, err)
+	}
+
+	res, ok := browser.ResultFrom(resp)
+	if !ok {
+		t.Fatalf("render %s: no result", req.URL)
+	}
+	return resp, res
+}
+
+func (s *suite) expect(t *testing.T, resp core.IResponseReader, sel, want string) {
+	t.Helper()
+	if got := strings.Join(resp.Css(sel).Text(), ""); got != want {
+		t.Errorf("%s is %q, want %q", sel, got, want)
+	}
+}
+
+func (s *suite) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	// an absolute url came through the proxy
+	if r.URL.IsAbs() {
+		if r.Header.Get("Proxy-Authorization") != "Basic "+base64.StdEncoding.EncodeToString([]byte(proxyAuth)) {
+			w.Header().Set("Proxy-Authenticate", `Basic realm="browsertest"`)
+			w.WriteHeader(http.StatusProxyAuthRequired)
+			return
+		}
+		s.proxied.Add(1)
+	}
+
+	w.Header().Set("Cache-Control", "no-store")
+
+	switch r.URL.Path {
+	case "/api/items":
+		w.Header().Set("Content-Type", "application/json")
+		fmt.Fprint(w, `{"items":["a","b"]}`)
+	case "/image.svg":
+		s.images.Add(1)
+		w.Header().Set("Content-Type", "image/svg+xml")
+		fmt.Fprint(w, `<svg xmlns="http://www.w3.org/2000/svg" width="1" height="1"/>`)
+	case "/redirect":
+		http.Redirect(w, r, "/script", http.StatusFound)
+	case "/missing":
+		writePage(w, http.StatusNotFound, `<p class="status">not found</p>`)
+	case "/slow":
+		select {
+		case <-r.Context().Done():
+		case <-time.After(10 * time.Second):
+		}
+	case "/headers":
+		writePage(w, http.StatusOK, fmt.Sprintf(`<p id="ua">%s</p><p id="x-test">%s</p><p id="cookie">%s</p><p id="navigator-ua"></p>
+<script>document.getElementById("navigator-ua").textContent = navigator.userAgent</script>`,
+			html.EscapeString(r.UserAgent()), html.EscapeString(r.Header.Get("X-Test")), html.EscapeString(r.Header.Get("Cookie"))))
+	default:
+		page, ok := pages[r.URL.Path]
+		if !ok {
+			http.NotFound(w, r)
+			return
+		}
+		writePage(w, http.StatusOK, page)
+	}
+}
+
+func writePage(w http.ResponseWriter, status int, body string) {
+	w.Header().Set("Content-Type", "text/html; charset=utf-8")
+	w.WriteHeader(status)
+	fmt.Fprintf(w, "<!doctype html><html><head><title>browsertest</title></head><body>%s</body></html>", body)
+}
