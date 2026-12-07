@@ -121,10 +121,14 @@ func (d *driver) Open(ctx context.Context) (browser.Backend, error) {
 	}
 
 	browserCtx, browserCancel := chromedp.NewContext(allocCtx)
-	b := &backend{ctx: browserCtx, cancel: func() {
-		browserCancel()
-		allocCancel()
-	}}
+	b := &backend{
+		ctx: browserCtx,
+		cancel: func() {
+			browserCancel()
+			allocCancel()
+		},
+		sessions: make(map[string]cdproto.BrowserContextID),
+	}
 
 	if err := start(ctx, browserCtx); err != nil {
 		b.cancel()
@@ -153,6 +157,10 @@ func start(ctx, cctx context.Context, actions ...chromedp.Action[chromedp.Void])
 type backend struct {
 	ctx    context.Context
 	cancel func()
+
+	mu sync.Mutex
+	// browser contexts of the pool's sessions
+	sessions map[string]cdproto.BrowserContextID
 }
 
 func (b *backend) NewPage(ctx context.Context, opts browser.PageOptions) (browser.PageDriver, error) {
@@ -174,19 +182,68 @@ func (b *backend) NewPage(ctx context.Context, opts browser.PageOptions) (browse
 		p.block = append(p.block, resourceTypes[t])
 	}
 
-	// a context of its own, the proxy is set per browser context
+	// the proxy is set per browser context, a session's lasts until EndSession
 	proxy.User = nil
-	p.ctx, p.cancel = chromedp.NewContext(b.ctx, chromedp.WithNewBrowserContext(func(params *target.CreateBrowserContextParams) {
-		if opts.Proxy != "" {
-			params.ProxyServer = proxy.String()
+	var server string
+	if opts.Proxy != "" {
+		server = proxy.String()
+	}
+
+	var copt chromedp.ContextOption
+	if opts.Session != "" {
+		id, err := b.session(ctx, opts.Session, server)
+		if err != nil {
+			return nil, err
 		}
-	}))
+		copt = chromedp.WithExistingBrowserContext(id)
+	} else {
+		copt = chromedp.WithNewBrowserContext(func(params *target.CreateBrowserContextParams) {
+			params.ProxyServer = server
+		})
+	}
+	p.ctx, p.cancel = chromedp.NewContext(b.ctx, copt)
 
 	if err := start(ctx, p.ctx, chromedp.Func(p.setup)); err != nil {
 		p.cancel()
 		return nil, err
 	}
 	return p, nil
+}
+
+// session returns the browser context of a session, created with its first page
+func (b *backend) session(ctx context.Context, session, proxy string) (cdproto.BrowserContextID, error) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+
+	if id, ok := b.sessions[session]; ok {
+		return id, nil
+	}
+
+	res, err := cdproto.Call(ctx, chromedp.FromContext(b.ctx).Browser, target.CreateBrowserContext, target.CreateBrowserContextParams{
+		// as chromedp does, so a remote browser drops it when the connection goes
+		DisposeOnDetach: new(true),
+		ProxyServer:     proxy,
+	})
+	if err != nil {
+		return "", err
+	}
+
+	b.sessions[session] = res.BrowserContextID
+	return res.BrowserContextID, nil
+}
+
+func (b *backend) EndSession(ctx context.Context, session string) error {
+	b.mu.Lock()
+	id, ok := b.sessions[session]
+	delete(b.sessions, session)
+	b.mu.Unlock()
+
+	if !ok {
+		return nil
+	}
+
+	_, err := cdproto.Call(ctx, chromedp.FromContext(b.ctx).Browser, target.DisposeBrowserContext, target.DisposeBrowserContextParams{BrowserContextID: id})
+	return err
 }
 
 func (b *backend) Close() error {
@@ -481,9 +538,8 @@ func (p *page) Press(ctx context.Context, key string) error {
 	return err
 }
 
-func (p *page) Eval(ctx context.Context, js string) error {
-	_, err := run(ctx, p, chromedp.Evaluate[chromedp.Void](js, chromedp.EvalAwaitPromise))
-	return err
+func (p *page) Eval(ctx context.Context, js string) ([]byte, error) {
+	return run(ctx, p, chromedp.Evaluate[[]byte](js, chromedp.EvalAwaitPromise))
 }
 
 func (p *page) HTML(ctx context.Context) ([]byte, error) {
@@ -517,7 +573,43 @@ func (p *page) Captured(ctx context.Context) ([]browser.Captured, error) {
 	return out, nil
 }
 
-// Close closes the tab and disposes of its browser context
+func (p *page) Cookies(ctx context.Context) ([]*http.Cookie, error) {
+	res, err := run(ctx, p, func(ctx context.Context, t *chromedp.Target) (network.GetCookiesResult, error) {
+		return cdproto.Call(ctx, t, network.GetCookies, network.GetCookiesParams{})
+	})
+	if err != nil {
+		return nil, err
+	}
+
+	cookies := make([]*http.Cookie, 0, len(res.Cookies))
+	for _, c := range res.Cookies {
+		hc := &http.Cookie{
+			Name:     c.Name,
+			Value:    c.Value,
+			Domain:   c.Domain,
+			Path:     c.Path,
+			Secure:   c.Secure,
+			HttpOnly: c.HTTPOnly,
+		}
+
+		if !c.Session {
+			hc.Expires = time.Unix(int64(c.Expires), 0)
+		}
+
+		switch c.SameSite {
+		case network.CookieSameSiteStrict:
+			hc.SameSite = http.SameSiteStrictMode
+		case network.CookieSameSiteLax:
+			hc.SameSite = http.SameSiteLaxMode
+		case network.CookieSameSiteNone:
+			hc.SameSite = http.SameSiteNoneMode
+		}
+		cookies = append(cookies, hc)
+	}
+	return cookies, nil
+}
+
+// Close closes the tab, and disposes of its browser context unless a session owns it
 func (p *page) Close() error {
 	p.cancel()
 	return nil
