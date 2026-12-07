@@ -255,7 +255,43 @@ func (s *Spider) parse(ctx context.Context, resp core.IResponseReader) {
 }
 ```
 
-Steps run in order: `WaitFor`, `WaitReady`, `WaitIdle`, `Sleep`, `Click`, `ClickIfVisible`, `Type`, `Press`, `ScrollDown`, `Eval` and `Screenshot`. `Capture`, `Block` and `Timeout` cover the whole render. A spec is a value, so it's safe to share and extend, e.g. `quotesPage.Click("#more")`. Each render gets its own browser context, so `req.Proxy` works per request and cookies don't carry over.
+Steps run in order: `WaitFor`, `WaitReady`, `WaitIdle`, `Sleep`, `Click`, `ClickIfVisible`, `Type`, `Press`, `ScrollDown`, `Eval`, `Screenshot` and `Run`. `Capture`, `Block` and `Timeout` cover the whole render. A spec is a value, so it's safe to share and extend, e.g. `quotesPage.Click("#more")`.
+
+When a page needs some logic, `Run` drives it from Go:
+
+```go
+// clicks "load more" until it's gone, then counts the items
+func loadAll(ctx context.Context, p *browser.Page) error {
+    for {
+        more, err := p.Visible(".load-more")
+        if err != nil {
+            return err
+        }
+        if !more {
+            break
+        }
+        if err := p.Click(".load-more"); err != nil {
+            return err
+        }
+        if err := p.WaitIdle(); err != nil {
+            return err
+        }
+    }
+
+    var n int
+    if err := p.Eval("document.querySelectorAll('.item').length", &n); err != nil {
+        return err
+    }
+    p.Set("items", n) // r.Values["items"]
+    return nil
+}
+
+var listPage = browser.Steps().WaitFor(".item").Run(loadAll)
+```
+
+`Run` takes a named func or a method, not a closure, as the spec carries its name. Its errors are retried unless wrapped with `core.Permanent`.
+
+`req.Proxy` works per request. Without a `CookieJar` each render gets a browser context of its own, so cookies don't carry over. Requests with the same `CookieJar` and proxy share a session instead, a context whose cookies and storage last between renders, so a login done in the browser carries over. The browser's cookies also come back as `Set-Cookie`, so with `middlewares.MultiCookieJar` plain requests in that jar send them too.
 
 | DSN | |
 |---|---|
@@ -263,7 +299,7 @@ Steps run in order: `WaitFor`, `WaitReady`, `WaitIdle`, `Sleep`, `Click`, `Click
 | `cdp+ws://127.0.0.1:9222` | A browser started with `--remote-debugging-port=9222` |
 | `cdp+wss://host?token=...` | A hosted browser, the query is passed on as it is |
 
-Every DSN also takes `max_pages` (default 4), `page_timeout` (45s), `retire_after` (pages before the browser is restarted, 0 never) and `block` (e.g. `image,font`). See the [JS Rendering example](./_examples/js_rendering).
+Every DSN also takes `max_pages` (default 4), `page_timeout` (45s), `retire_after` (pages before the browser is restarted, 0 never), `block` (e.g. `image,font`), `max_sessions` (sessions kept open, 16) and `session_idle` (5m). See the [JS Rendering example](./_examples/js_rendering).
  
 ## Getting Started
 
