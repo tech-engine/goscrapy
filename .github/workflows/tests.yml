@@ -50,6 +50,9 @@ jobs:
             (cd "$d" && go work init . ../.. && go vet ./... && go test -race -v ./...) || exit 1
           done
 
+      - name: Test browser module against local code
+        run: cd browser && go work init . .. && go vet ./... && go test -race -v ./...
+
       - name: Vet examples against local code
         run: |
           for d in _examples/*/; do
@@ -62,6 +65,7 @@ jobs:
           for d in downloader/*/; do
             (cd "$d" && go run golang.org/x/vuln/cmd/govulncheck@latest ./...) || exit 1
           done
+          (cd browser && go run golang.org/x/vuln/cmd/govulncheck@latest ./...) || exit 1
 
   notify:
     name: Notify Discord
