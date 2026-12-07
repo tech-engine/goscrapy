@@ -50,8 +50,9 @@ jobs:
             (cd "$d" && go work init . ../.. && go vet ./... && go test -race -v ./...) || exit 1
           done
 
-      - name: Test browser module against local code
-        run: cd browser && go work init . .. && go vet ./... && go test -race -v ./...
+      # one workspace, a go.work in browser/cdp can't be created under the one in browser
+      - name: Test browser modules against local code
+        run: cd browser && go work init . .. ./cdp && go vet ./... ./cdp/... && go test -race -v ./... ./cdp/...
 
       - name: Vet examples against local code
         run: |
@@ -66,6 +67,7 @@ jobs:
             (cd "$d" && go run golang.org/x/vuln/cmd/govulncheck@latest ./...) || exit 1
           done
           (cd browser && go run golang.org/x/vuln/cmd/govulncheck@latest ./...) || exit 1
+          (cd browser/cdp && go run golang.org/x/vuln/cmd/govulncheck@latest ./...) || exit 1
 
   notify:
     name: Notify Discord
