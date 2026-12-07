@@ -50,6 +50,10 @@ jobs:
             (cd "$d" && go work init . ../.. && go vet ./... && go test -race -v ./...) || exit 1
           done
 
+      # ubuntu 24.04 restricts the user namespaces chrome's sandbox needs
+      - name: Allow chrome's sandbox
+        run: echo 0 | sudo tee /proc/sys/kernel/apparmor_restrict_unprivileged_userns
+
       # one workspace, a go.work in browser/cdp can't be created under the one in browser
       - name: Test browser modules against local code
         run: cd browser && go work init . .. ./cdp && go vet ./... ./cdp/... && go test -race -v ./... ./cdp/...
