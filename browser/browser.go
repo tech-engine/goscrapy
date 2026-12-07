@@ -19,8 +19,12 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"reflect"
+	"regexp"
+	"runtime"
 	"slices"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/tech-engine/goscrapy/pkg/core"
@@ -40,6 +44,15 @@ const scrollJS = "window.scrollTo(0, document.documentElement.scrollHeight)"
 var blockTypes = []string{"image", "media", "font", "stylesheet"}
 
 var ErrUnsupported = errors.New("browser: unsupported")
+
+// Script is Go code that drives the page as a step, see Spec.Run
+type Script func(ctx context.Context, p *Page) error
+
+// scripts by name, a spec only carries the name
+var scripts sync.Map
+
+// a closure is named after the func it's in, e.g. pkg.f.func1, so two of them can share a name
+var closureName = regexp.MustCompile(`\.func\d+(\.\d+)*$`)
 
 // Spec is what a render does once the page has loaded. Every method returns a copy,
 // so a Spec can be declared once, shared and extended.
@@ -62,6 +75,7 @@ type step struct {
 	Times    int           `json:"times,omitempty"`
 	Duration time.Duration `json:"dur,omitempty"`
 	Optional bool          `json:"optional,omitempty"`
+	Script   string        `json:"script,omitempty"`
 }
 
 // Steps starts a Spec, its steps run in order once the page has loaded
@@ -126,6 +140,19 @@ func (s Spec) Eval(js string) Spec {
 // Screenshot takes a full page PNG at that point, Result.Screenshots keeps them in order
 func (s Spec) Screenshot() Spec {
 	return s.then(step{Do: "screenshot"})
+}
+
+// Run runs fn at that point. The spec carries fn's name and the node that renders looks it up,
+// so fn must be a named func or a method, and the spec built on every node, e.g. as a package var
+// or in the spider's New. Its errors are retried unless wrapped with core.Permanent.
+func (s Spec) Run(fn Script) Spec {
+	name := runtime.FuncForPC(reflect.ValueOf(fn).Pointer()).Name()
+	if name == "" || closureName.MatchString(name) {
+		panic(fmt.Sprintf("browser: Run needs a named func or method, not %q", name))
+	}
+
+	scripts.Store(name, fn)
+	return s.then(step{Do: "run", Script: name})
 }
 
 // Capture keeps the responses whose URL matches a glob, * matches anything.
@@ -200,6 +227,11 @@ func (s *spec) validate() error {
 			ok = st.Times > 0
 		case "sleep":
 			ok = st.Duration > 0
+		case "run":
+			ok = st.Script != ""
+			if _, known := scripts.Load(st.Script); ok && !known {
+				return fmt.Errorf("browser: unknown script %s, build its spec on every node, e.g. as a package var or in New", st.Script)
+			}
 		case "wait_idle", "screenshot":
 		default:
 			return fmt.Errorf("%w step %q", ErrUnsupported, st.Do)
@@ -254,6 +286,8 @@ type Result struct {
 	Screenshots [][]byte
 	// responses kept by Capture
 	Captured []Captured
+	// set by scripts with Page.Set
+	Values map[string]any
 }
 
 // Captured is a response the page received

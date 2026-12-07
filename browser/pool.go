@@ -24,11 +24,15 @@ import (
 const (
 	defaultMaxPages    = 4
 	defaultPageTimeout = 45 * time.Second
+	defaultMaxSessions = 16
+	// same as azuretls's idle sessions
+	defaultSessionIdle = 5 * time.Minute
 )
 
 var errClosed = errors.New("browser: pool closed")
 
-// Options apply to every render, the DSN sets them with max_pages, page_timeout, retire_after and block
+// Options apply to every render, the DSN sets them with max_pages, page_timeout, retire_after, block,
+// max_sessions and session_idle
 type Options struct {
 	// pages rendering at once, 4 when 0
 	MaxPages int
@@ -38,10 +42,17 @@ type Options struct {
 	RetireAfter int
 	// resource types blocked for every render
 	Block []string
+	// sessions kept open, 16 when 0. Idle ones are closed first, busy ones stay over the limit.
+	MaxSessions int
+	// closes a session unused this long, 5m when 0
+	SessionIdle time.Duration
 }
 
 // Pool renders requests in pages of a browser it opens on first use. It's a downloader,
 // the ones opened from DOWNLOADER_<NAME> are closed by goscrapy, the rest by the caller.
+//
+// Requests with the same req.CookieJar and proxy share a session, a browser context whose cookies
+// and storage last between renders. Without a cookie jar each render gets a context of its own.
 type Pool struct {
 	driver Driver
 	opts   Options
@@ -50,6 +61,10 @@ type Pool struct {
 	mu      sync.Mutex
 	backend *backend
 	closed  bool
+	// the last session id
+	sessionID int
+	// counts session uses, the clock can give two the same time
+	uses uint64
 
 	rendered atomic.Uint64
 	failed   atomic.Uint64
@@ -62,6 +77,17 @@ type backend struct {
 	pages    int
 	inflight int
 	retired  bool
+	sessions map[string]*session
+}
+
+// guarded by Pool.mu
+type session struct {
+	// a new one each time, so a context being ended is never handed out again
+	id       string
+	inflight int
+	lastUsed time.Time
+	// Pool.uses at the last use, orders the least recently used
+	used uint64
 }
 
 // Stats is the pool's snapshot for the telemetry hub
@@ -84,6 +110,14 @@ func New(d Driver, opts *Options) *Pool {
 
 	if p.opts.PageTimeout <= 0 {
 		p.opts.PageTimeout = defaultPageTimeout
+	}
+
+	if p.opts.MaxSessions <= 0 {
+		p.opts.MaxSessions = defaultMaxSessions
+	}
+
+	if p.opts.SessionIdle <= 0 {
+		p.opts.SessionIdle = defaultSessionIdle
 	}
 
 	p.slots = make(chan struct{}, p.opts.MaxPages)
@@ -139,6 +173,16 @@ func parseDSN(dsn *url.URL) (*Options, *url.URL, error) {
 			opts.Block = strings.Split(value, ",")
 			if err = checkBlock(opts.Block); err != nil {
 				return nil, nil, err
+			}
+		case "max_sessions":
+			opts.MaxSessions, err = strconv.Atoi(value)
+			if err == nil && opts.MaxSessions < 1 {
+				err = errors.New("must be at least 1")
+			}
+		case "session_idle":
+			opts.SessionIdle, err = time.ParseDuration(value)
+			if err == nil && opts.SessionIdle <= 0 {
+				err = errors.New("must be positive")
 			}
 		default:
 			continue
@@ -200,12 +244,6 @@ func (p *Pool) RoundTrip(req *http.Request) (*http.Response, error) {
 }
 
 func (p *Pool) render(ctx context.Context, req *http.Request, s spec, block []string) (*http.Response, error) {
-	b, err := p.acquire(ctx)
-	if err != nil {
-		return nil, err
-	}
-	defer p.release(b)
-
 	opts := PageOptions{Block: block}
 	opts.Proxy, _ = core.ExtractCtxValue(req.Context(), "GOSProxy").(string)
 	opts.Hints, _ = core.ExtractCtxValue(req.Context(), "GOSHints").(map[string]string)
@@ -216,30 +254,47 @@ func (p *Pool) render(ctx context.Context, req *http.Request, s spec, block []st
 		}
 	}
 
-	page, err := b.NewPage(ctx, opts)
+	jar, _ := core.ExtractCtxValue(req.Context(), "GOSCookieJarKey").(string)
+	b, sess, ended, err := p.acquire(ctx, jar, opts.Proxy)
+	if err != nil {
+		return nil, err
+	}
+	defer p.release(b, sess)
+
+	// a failed end leaves the context open until the browser closes
+	for _, id := range ended {
+		b.EndSession(ctx, id)
+	}
+
+	if sess != nil {
+		opts.Session = sess.id
+	}
+
+	pd, err := b.NewPage(ctx, opts)
 	if err != nil {
 		return nil, fmt.Errorf("browser: failed to open page: %w", err)
 	}
-	defer page.Close()
+	defer pd.Close()
 
-	doc, err := page.Navigate(ctx, req.URL.String(), req.Header)
+	doc, err := pd.Navigate(ctx, req.URL.String(), req.Header)
 	if err != nil {
 		return nil, fmt.Errorf("browser: navigate: %w", err)
 	}
 
 	res := &Result{}
+	page := &Page{ctx: ctx, driver: pd, res: res, doc: doc}
 	for i, st := range s.Steps {
-		if err := st.run(ctx, page, res); err != nil {
+		if err := st.run(page); err != nil {
 			return nil, fmt.Errorf("browser: step %d %s: %w", i+1, st.Do, err)
 		}
 	}
 
-	html, err := page.HTML(ctx)
+	html, err := pd.HTML(ctx)
 	if err != nil {
 		return nil, fmt.Errorf("browser: html: %w", err)
 	}
 
-	pageURL, err := page.URL(ctx)
+	pageURL, err := pd.URL(ctx)
 	if err != nil {
 		return nil, fmt.Errorf("browser: url: %w", err)
 	}
@@ -249,9 +304,17 @@ func (p *Pool) render(ctx context.Context, req *http.Request, s spec, block []st
 		return nil, fmt.Errorf("browser: url: %w", err)
 	}
 
-	if res.Captured, err = page.Captured(ctx); err != nil {
+	if res.Captured, err = pd.Captured(ctx); err != nil {
 		return nil, fmt.Errorf("browser: captured: %w", err)
 	}
+
+	cookies, err := pd.Cookies(ctx)
+	if err != nil {
+		return nil, fmt.Errorf("browser: cookies: %w", err)
+	}
+
+	// the status and headers of the last document, a script may have navigated
+	doc = page.doc
 
 	// the body is the DOM as text, not what the server encoded
 	header := doc.Header.Clone()
@@ -261,6 +324,21 @@ func (p *Pool) render(ctx context.Context, req *http.Request, s spec, block []st
 	header.Del("Content-Encoding")
 	header.Del("Content-Length")
 	header.Set("Content-Type", "text/html; charset=utf-8")
+
+	// the browser's cookies replace the document's, so a cookie jar around the downloader gets
+	// the ones scripts set too
+	header.Del("Set-Cookie")
+	host := req.URL.Hostname()
+	for _, c := range cookies {
+		// a host only cookie of the request's host stays one, the jar takes no Domain for an IP.
+		// The ones of other hosts keep theirs, so the jar drops them.
+		if c.Domain == host {
+			c.Domain = ""
+		}
+		if v := c.String(); v != "" {
+			header.Add("Set-Cookie", v)
+		}
+	}
 
 	// like the http adapter, the request holds the final url
 	r := req.Clone(context.WithValue(req.Context(), resultKey{}, res))
@@ -279,71 +357,23 @@ func (p *Pool) render(ctx context.Context, req *http.Request, s spec, block []st
 	}, nil
 }
 
-func (st step) run(ctx context.Context, page PageDriver, res *Result) error {
-	switch st.Do {
-	case "wait_for":
-		return page.WaitVisible(ctx, st.Selector)
-	case "wait_ready":
-		return page.WaitReady(ctx, st.Selector)
-	case "wait_idle":
-		return page.WaitIdle(ctx, idleTime)
-	case "sleep":
-		select {
-		case <-time.After(st.Duration):
-			return nil
-		case <-ctx.Done():
-			return ctx.Err()
-		}
-	case "click":
-		if st.Optional {
-			visible, err := page.Visible(ctx, st.Selector)
-			if err != nil || !visible {
-				return err
-			}
-		}
-		return page.Click(ctx, st.Selector)
-	case "type":
-		return page.Type(ctx, st.Selector, st.Text)
-	case "press":
-		return page.Press(ctx, st.Text)
-	case "scroll_down":
-		for range st.Times {
-			if err := page.Eval(ctx, scrollJS); err != nil {
-				return err
-			}
-			if err := page.WaitIdle(ctx, idleTime); err != nil {
-				return err
-			}
-		}
-		return nil
-	case "eval":
-		return page.Eval(ctx, st.Text)
-	case "screenshot":
-		png, err := page.Screenshot(ctx)
-		if err != nil {
-			return err
-		}
-		res.Screenshots = append(res.Screenshots, png)
-		return nil
-	}
-	return fmt.Errorf("%w step %q", ErrUnsupported, st.Do)
-}
-
-func (p *Pool) acquire(ctx context.Context) (*backend, error) {
+// acquire returns the backend, opened on first use, and the session of the jar and proxy, nil
+// without a jar. ended are the sessions closed to make room, for the caller to end.
+func (p *Pool) acquire(ctx context.Context, jar, proxy string) (_ *backend, _ *session, ended []string, _ error) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
 
 	if p.closed {
-		return nil, core.Permanent(errClosed)
+		return nil, nil, nil, core.Permanent(errClosed)
 	}
 
 	// a failed open isn't kept, the next render tries again
 	if p.backend == nil {
 		be, err := p.driver.Open(ctx)
 		if err != nil {
-			return nil, fmt.Errorf("browser: failed to open: %w", err)
+			return nil, nil, nil, fmt.Errorf("browser: failed to open: %w", err)
 		}
-		p.backend = &backend{Backend: be}
+		p.backend = &backend{Backend: be, sessions: make(map[string]*session)}
 	}
 
 	b := p.backend
@@ -355,12 +385,58 @@ func (p *Pool) acquire(ctx context.Context) (*backend, error) {
 		b.retired = true
 		p.backend = nil
 	}
-	return b, nil
+
+	if jar == "" {
+		return b, nil, nil, nil
+	}
+
+	key := jar + "\x00" + proxy
+	s, ok := b.sessions[key]
+	if !ok {
+		ended = p.evict(b)
+		p.sessionID++
+		s = &session{id: strconv.Itoa(p.sessionID)}
+		b.sessions[key] = s
+	}
+	s.inflight++
+	return b, s, ended, nil
 }
 
-func (p *Pool) release(b *backend) {
+// evict drops the idle sessions unused for SessionIdle, then the least recently used idle ones
+// to make room for one more. p.mu must be held.
+func (p *Pool) evict(b *backend) []string {
+	var idle []string
+	for key, s := range b.sessions {
+		if s.inflight == 0 {
+			idle = append(idle, key)
+		}
+	}
+	slices.SortFunc(idle, func(x, y string) int {
+		return cmp.Compare(b.sessions[x].used, b.sessions[y].used)
+	})
+
+	var ended []string
+	cutoff := time.Now().Add(-p.opts.SessionIdle)
+	for _, key := range idle {
+		s := b.sessions[key]
+		if s.lastUsed.After(cutoff) && len(b.sessions) < p.opts.MaxSessions {
+			break
+		}
+		delete(b.sessions, key)
+		ended = append(ended, s.id)
+	}
+	return ended
+}
+
+func (p *Pool) release(b *backend, s *session) {
 	p.mu.Lock()
 	b.inflight--
+	if s != nil {
+		p.uses++
+		s.inflight--
+		s.lastUsed = time.Now()
+		s.used = p.uses
+	}
 	done := b.retired && b.inflight == 0
 	p.mu.Unlock()
 

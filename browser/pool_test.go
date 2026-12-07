@@ -15,6 +15,7 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"github.com/tech-engine/goscrapy/pkg/builtin/middlewares"
 	"github.com/tech-engine/goscrapy/pkg/core"
 	"github.com/tech-engine/goscrapy/pkg/downloader"
 	"github.com/tech-engine/goscrapy/pkg/executor"
@@ -42,6 +43,7 @@ type fakeDriver struct {
 	openErr   error
 	backends  []*fakeBackend
 	pages     []*fakePage
+	ended     []string
 	active    int
 	maxActive int
 	// runs on every page call, to block or fail it
@@ -78,6 +80,13 @@ func (b *fakeBackend) NewPage(ctx context.Context, opts PageOptions) (PageDriver
 	return p, nil
 }
 
+func (b *fakeBackend) EndSession(ctx context.Context, session string) error {
+	b.d.mu.Lock()
+	b.d.ended = append(b.d.ended, session)
+	b.d.mu.Unlock()
+	return nil
+}
+
 func (b *fakeBackend) Close() error {
 	b.closed.Store(true)
 	return nil
@@ -95,6 +104,8 @@ type fakePage struct {
 	calls  []string
 	shots  int
 	closed bool
+	// the Cookie header of the last navigation
+	cookie string
 }
 
 func (p *fakePage) call(ctx context.Context, call string) error {
@@ -108,12 +119,18 @@ func (p *fakePage) call(ctx context.Context, call string) error {
 func (p *fakePage) Navigate(ctx context.Context, u string, header http.Header) (*Document, error) {
 	// a redirect
 	p.url = strings.Replace(u, "/start", "/final", 1)
+	p.cookie = header.Get("Cookie")
 	if err := p.call(ctx, "navigate "+u+" "+header.Get("User-Agent")); err != nil {
 		return nil, err
 	}
 
+	status := http.StatusOK
+	if strings.HasSuffix(u, "/created") {
+		status = http.StatusCreated
+	}
+
 	return &Document{
-		Status: http.StatusOK,
+		Status: status,
 		Header: http.Header{
 			"Content-Encoding": {"gzip"},
 			"Content-Length":   {"42"},
@@ -151,8 +168,9 @@ func (p *fakePage) Press(ctx context.Context, key string) error {
 	return p.call(ctx, "press "+key)
 }
 
-func (p *fakePage) Eval(ctx context.Context, js string) error {
-	return p.call(ctx, "eval "+js)
+// Eval returns the script as a JSON string
+func (p *fakePage) Eval(ctx context.Context, js string) ([]byte, error) {
+	return fmt.Appendf(nil, "%q", js), p.call(ctx, "eval "+js)
 }
 
 func (p *fakePage) HTML(ctx context.Context) ([]byte, error) {
@@ -178,6 +196,13 @@ func (p *fakePage) Captured(ctx context.Context) ([]Captured, error) {
 	return kept, nil
 }
 
+func (p *fakePage) Cookies(ctx context.Context) ([]*http.Cookie, error) {
+	return []*http.Cookie{
+		{Name: "token", Value: "x", Domain: "example.com", Path: "/"},
+		{Name: "ad", Value: "1", Domain: "ads.example.net", Path: "/"},
+	}, nil
+}
+
 func (p *fakePage) Close() error {
 	p.closed = true
 	p.d.mu.Lock()
@@ -191,7 +216,7 @@ func newRequest() *core.Request {
 }
 
 // send passes the request like the executor does
-func send(ctx context.Context, p *Pool, req *core.Request) (*http.Response, error) {
+func send(ctx context.Context, rt http.RoundTripper, req *core.Request) (*http.Response, error) {
 	if req.Hints_ != nil {
 		ctx = core.InjectCtxValue(ctx, "GOSHints", req.Hints_)
 	}
@@ -200,12 +225,16 @@ func send(ctx context.Context, p *Pool, req *core.Request) (*http.Response, erro
 		ctx = core.InjectCtxValue(ctx, "GOSProxy", req.Proxy_)
 	}
 
+	if req.CookieJarKey != "" {
+		ctx = core.InjectCtxValue(ctx, "GOSCookieJarKey", req.CookieJarKey)
+	}
+
 	r, err := http.NewRequestWithContext(ctx, cmp.Or(req.Method_, http.MethodGet), req.URL.String(), nil)
 	if err != nil {
 		return nil, err
 	}
 	r.Header = req.Header_
-	return p.RoundTrip(r)
+	return rt.RoundTrip(r)
 }
 
 func TestRender(t *testing.T) {
@@ -262,6 +291,7 @@ func TestRender(t *testing.T) {
 	assert.Equal(t, http.StatusOK, resp.StatusCode())
 	assert.Equal(t, "text/html; charset=utf-8", resp.Header().Get("Content-Type"))
 	assert.Equal(t, "fake", resp.Header().Get("X-Server"))
+	assert.Equal(t, []string{"token=x; Path=/", "ad=1; Path=/; Domain=ads.example.net"}, resp.Header().Values("Set-Cookie"))
 	assert.Empty(t, resp.Header().Get("Content-Encoding"))
 	assert.Empty(t, resp.Header().Get("Content-Length"))
 	assert.Equal(t, []string{"rendered"}, resp.Css("p.x").Text())
@@ -415,20 +445,29 @@ func TestCloseWhileRendering(t *testing.T) {
 }
 
 func TestDSN(t *testing.T) {
-	p, err := Open("fake://local?max_pages=2&page_timeout=10s&retire_after=50&block=image,font&token=abc")
+	p, err := Open("fake://local?max_pages=2&page_timeout=10s&retire_after=50&block=image,font&max_sessions=3&session_idle=1m&token=abc")
 	require.NoError(t, err)
-	assert.Equal(t, Options{MaxPages: 2, PageTimeout: 10 * time.Second, RetireAfter: 50, Block: []string{"image", "font"}}, p.opts)
+	assert.Equal(t, Options{
+		MaxPages:    2,
+		PageTimeout: 10 * time.Second,
+		RetireAfter: 50,
+		Block:       []string{"image", "font"},
+		MaxSessions: 3,
+		SessionIdle: time.Minute,
+	}, p.opts)
 	assert.Equal(t, "fake://local?token=abc", fakeDSN.Load().String())
 
 	p, err = Open("fake://local")
 	require.NoError(t, err)
-	assert.Equal(t, Options{MaxPages: 4, PageTimeout: 45 * time.Second}, p.opts)
+	assert.Equal(t, Options{MaxPages: 4, PageTimeout: 45 * time.Second, MaxSessions: 16, SessionIdle: 5 * time.Minute}, p.opts)
 
 	for dsn, msg := range map[string]string{
 		"fake://local?max_pages=0":     "browser: invalid max_pages: must be at least 1",
 		"fake://local?max_pages=x":     `browser: invalid max_pages: strconv.Atoi: parsing "x"`,
 		"fake://local?page_timeout=10": "browser: invalid page_timeout: time: missing unit",
 		"fake://local?retire_after=-1": "browser: invalid retire_after: can't be negative",
+		"fake://local?max_sessions=0":  "browser: invalid max_sessions: must be at least 1",
+		"fake://local?session_idle=0s": "browser: invalid session_idle: must be positive",
 		"fake://local?block=script":    `browser: unsupported block type "script"`,
 		"fake://local?token=a%zz":      "invalid URL escape",
 		"plain://":                     `browser: "plain" isn't a browser driver`,
@@ -436,4 +475,147 @@ func TestDSN(t *testing.T) {
 		_, err := Open(dsn)
 		assert.ErrorContains(t, err, msg, dsn)
 	}
+}
+
+// named, so Run takes it
+func fakeScript(ctx context.Context, p *Page) error {
+	var title string
+	if err := p.Eval("document.title", &title); err != nil {
+		return err
+	}
+	p.Set("title", title)
+
+	if ok, err := p.Visible("#shown"); err != nil || !ok {
+		return core.Permanent(errors.New("not shown"))
+	}
+	return p.Navigate("http://example.com/created")
+}
+
+func failingScript(ctx context.Context, p *Page) error {
+	return errors.New("not yet")
+}
+
+func TestRunScript(t *testing.T) {
+	d := &fakeDriver{}
+	p := New(d, nil)
+	defer p.Close()
+
+	resp, err := send(t.Context(), p, Steps().WaitFor(".a").Run(fakeScript).Screenshot().Render(newRequest()))
+	require.NoError(t, err)
+	assert.Equal(t, []string{
+		"navigate http://example.com/start goscrapy",
+		"wait_visible .a",
+		"eval document.title",
+		"visible #shown",
+		"navigate http://example.com/created ",
+		"screenshot",
+		"html",
+	}, d.pages[0].calls)
+
+	// the status of the page the script went to
+	assert.Equal(t, http.StatusCreated, resp.StatusCode)
+	assert.Equal(t, "http://example.com/created", resp.Request.URL.String())
+
+	res := resp.Request.Context().Value(resultKey{}).(*Result)
+	assert.Equal(t, map[string]any{"title": "document.title"}, res.Values)
+	assert.Len(t, res.Screenshots, 1)
+
+	// retried unless the script says otherwise
+	_, err = send(t.Context(), p, Steps().Run(failingScript).Render(newRequest()))
+	assert.ErrorContains(t, err, "browser: step 1 run: not yet")
+	assert.False(t, core.IsPermanent(err))
+}
+
+func TestSessions(t *testing.T) {
+	d := &fakeDriver{}
+	p := New(d, &Options{MaxSessions: 2})
+	defer p.Close()
+
+	render := func(jar, proxy string) string {
+		t.Helper()
+		req := Render(newRequest()).CookieJar(jar).Proxy(proxy)
+		_, err := send(t.Context(), p, req)
+		require.NoError(t, err)
+		return d.pages[len(d.pages)-1].opts.Session
+	}
+
+	a := render("a", "")
+	assert.NotEmpty(t, a)
+	assert.Equal(t, a, render("a", ""))
+
+	// no jar, a context of its own
+	assert.Empty(t, render("", ""))
+
+	// a session keeps the proxy it was opened with
+	b := render("a", "http://127.0.0.1:8080")
+	assert.NotEqual(t, a, b)
+	assert.Empty(t, d.ended)
+
+	// a third one ends the least recently used
+	c := render("c", "")
+	assert.Equal(t, []string{a}, d.ended)
+
+	// a jar that comes back gets a new session, not the one being ended
+	assert.NotContains(t, []string{a, b, c}, render("a", ""))
+	assert.Equal(t, []string{a, b}, d.ended)
+}
+
+func TestSessionIdle(t *testing.T) {
+	d := &fakeDriver{}
+	p := New(d, &Options{SessionIdle: time.Millisecond})
+	defer p.Close()
+
+	_, err := send(t.Context(), p, Render(newRequest()).CookieJar("a"))
+	require.NoError(t, err)
+	time.Sleep(10 * time.Millisecond)
+
+	_, err = send(t.Context(), p, Render(newRequest()).CookieJar("b"))
+	require.NoError(t, err)
+	assert.Equal(t, []string{d.pages[0].opts.Session}, d.ended)
+}
+
+func TestBusySessionStays(t *testing.T) {
+	started, unblock := make(chan struct{}), make(chan struct{})
+	d := &fakeDriver{hook: func(ctx context.Context, call string) error {
+		if call == "wait_visible .busy" {
+			close(started)
+			<-unblock
+		}
+		return nil
+	}}
+	p := New(d, &Options{MaxSessions: 1})
+	defer p.Close()
+
+	done := make(chan error)
+	go func() {
+		_, err := send(t.Context(), p, Steps().WaitFor(".busy").Render(newRequest().CookieJar("a")))
+		done <- err
+	}()
+	<-started
+
+	// over the limit while a renders
+	_, err := send(t.Context(), p, Render(newRequest()).CookieJar("b"))
+	require.NoError(t, err)
+
+	close(unblock)
+	require.NoError(t, <-done)
+	assert.Empty(t, d.ended)
+}
+
+func TestCookieBridge(t *testing.T) {
+	d := &fakeDriver{}
+	p := New(d, nil)
+	defer p.Close()
+
+	// the jar wraps the downloader, as it wraps every downloader
+	rt := middlewares.MultiCookieJar(p)
+
+	resp, err := send(t.Context(), rt, Render(newRequest()))
+	require.NoError(t, err)
+	assert.Equal(t, []string{"token=x; Path=/", "ad=1; Path=/; Domain=ads.example.net"}, resp.Header.Values("Set-Cookie"))
+
+	// the next request carries it, rendered or not, and the jar dropped the other site's
+	_, err = send(t.Context(), rt, Render(newRequest()))
+	require.NoError(t, err)
+	assert.Equal(t, "token=x", d.pages[1].cookie)
 }

@@ -14,6 +14,7 @@ import (
 	"html"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -263,6 +264,38 @@ func Run(t *testing.T, dsn string) {
 		s.expect(t, resp, "#cookie", "")
 	})
 
+	t.Run("RunScript", func(t *testing.T) {
+		t.Parallel()
+		resp, res := s.render(t, browser.Steps().Run(formScript), s.request("/form"))
+		if got := res.Values["echo"]; got != "goscrapy" {
+			t.Errorf("the script set echo to %v, want goscrapy", got)
+		}
+		// the page the script went to
+		if resp.Request().URL.Path != "/script" {
+			t.Errorf("got %s, want /script", resp.Request().URL.Path)
+		}
+		s.expect(t, resp, ".item", "from script")
+	})
+
+	t.Run("Session", func(t *testing.T) {
+		t.Parallel()
+		s.render(t, browser.Steps(), s.request("/cookie").CookieJar("browsertest-a"))
+
+		resp, _ := s.render(t, browser.Steps(), s.request("/headers").CookieJar("browsertest-a"))
+		s.expect(t, resp, "#cookie", "leak=1")
+
+		resp, _ = s.render(t, browser.Steps(), s.request("/headers").CookieJar("browsertest-b"))
+		s.expect(t, resp, "#cookie", "")
+	})
+
+	t.Run("CookieBridge", func(t *testing.T) {
+		t.Parallel()
+		resp, _ := s.render(t, browser.Steps(), s.request("/cookie"))
+		if !slices.ContainsFunc(resp.Cookies(), func(c *http.Cookie) bool { return c.Name == "leak" && c.Value == "1" }) {
+			t.Errorf("the cookie the page set isn't in Set-Cookie: %v", resp.Header().Values("Set-Cookie"))
+		}
+	})
+
 	t.Run("Proxy", func(t *testing.T) {
 		t.Parallel()
 		host := strings.TrimPrefix(s.srv.URL, "http://")
@@ -274,6 +307,29 @@ func Run(t *testing.T, dsn string) {
 			t.Errorf("the page didn't load through the proxy")
 		}
 	})
+}
+
+// formScript types, reads the echo back and goes to /script
+func formScript(ctx context.Context, p *browser.Page) error {
+	if err := p.Type("#q", "goscrapy"); err != nil {
+		return err
+	}
+
+	var echo string
+	if err := p.Eval(`document.getElementById("echo").textContent`, &echo); err != nil {
+		return err
+	}
+	p.Set("echo", echo)
+
+	if ok, err := p.Visible("#echo"); err != nil || !ok {
+		return fmt.Errorf("the echo isn't visible: %v", err)
+	}
+
+	u, err := p.URL()
+	if err != nil {
+		return err
+	}
+	return p.Navigate(strings.Replace(u, "/form", "/script", 1))
 }
 
 func (s *suite) request(path string) *core.Request {

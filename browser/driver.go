@@ -17,12 +17,18 @@ type Driver interface {
 
 // Backend is an open browser
 type Backend interface {
-	// NewPage opens a page in a new isolated context, its cookies and storage die with it
+	// NewPage opens a page in a new isolated context, its cookies and storage die with it,
+	// or in the context of opts.Session, which lasts until EndSession
 	NewPage(ctx context.Context, opts PageOptions) (PageDriver, error)
+	// EndSession closes a session's context, the pool calls it once no page of the session is open
+	EndSession(ctx context.Context, session string) error
 	Close() error
 }
 
 type PageOptions struct {
+	// names the context the page shares with the other pages of a session, empty for a context of
+	// its own. A session has one proxy, and its name isn't used again after EndSession.
+	Session string
 	// req.Proxy, it may hold user:pass
 	Proxy string
 	// resource types to block: image, media, font and stylesheet
@@ -49,7 +55,8 @@ type PageDriver interface {
 	Click(ctx context.Context, sel string) error
 	Type(ctx context.Context, sel, text string) error
 	Press(ctx context.Context, key string) error
-	Eval(ctx context.Context, js string) error
+	// Eval returns the result as JSON, nothing for undefined
+	Eval(ctx context.Context, js string) ([]byte, error)
 	// HTML returns the DOM as it is now
 	HTML(ctx context.Context) ([]byte, error)
 	// Screenshot returns a full page PNG
@@ -58,6 +65,9 @@ type PageDriver interface {
 	URL(ctx context.Context) (string, error)
 	// Captured returns the responses kept so far, waiting for bodies still being read
 	Captured(ctx context.Context) ([]Captured, error)
+	// Cookies returns the cookies of the page and its frames, with Domain as the browser has it:
+	// a leading dot for a domain cookie, none for a host only one
+	Cookies(ctx context.Context) ([]*http.Cookie, error)
 	Close() error
 }
 
