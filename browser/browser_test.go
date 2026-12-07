@@ -48,10 +48,12 @@ func TestSpecFrom(t *testing.T) {
 		`{"v":2}`:               "browser: unsupported spec version 2",
 		`{"v":1,"session":"x"}`: `browser: unsupported spec: json: unknown field "session"`,
 		`{`:                     "browser: unsupported spec",
-		`{"v":1,"steps":[{"do":"hover","sel":"a"}]}`: `browser: unsupported step "hover"`,
-		`{"v":1,"steps":[{"do":"wait_for"}]}`:        "browser: step wait_for is missing its argument",
-		`{"v":1,"steps":[{"do":"scroll_down"}]}`:     "browser: step scroll_down is missing its argument",
-		`{"v":1,"timeout":-1}`:                       "browser: negative timeout",
+		`{"v":1,"steps":[{"do":"hover","sel":"a"}]}`:         `browser: unsupported step "hover"`,
+		`{"v":1,"steps":[{"do":"wait_for"}]}`:                "browser: step wait_for is missing its argument",
+		`{"v":1,"steps":[{"do":"scroll_down"}]}`:             "browser: step scroll_down is missing its argument",
+		`{"v":1,"timeout":-1}`:                               "browser: negative timeout",
+		`{"v":1,"steps":[{"do":"run"}]}`:                     "browser: step run is missing its argument",
+		`{"v":1,"steps":[{"do":"run","script":"pkg.gone"}]}`: "browser: unknown script pkg.gone",
 	} {
 		ctx := core.InjectCtxValue(context.Background(), "GOSHints", map[string]string{specHint: raw})
 		_, err := specFrom(ctx)
@@ -77,4 +79,18 @@ func TestMatch(t *testing.T) {
 	} {
 		assert.Equal(t, tc.want, match(tc.glob, tc.s), "%s %s", tc.glob, tc.s)
 	}
+}
+
+type scripter struct{}
+
+func (scripter) login(ctx context.Context, p *Page) error { return nil }
+
+func TestRunNeedsANamedFunc(t *testing.T) {
+	assert.NotPanics(t, func() { Steps().Run(scripter{}.login) })
+
+	// two closures from one line would share a name
+	assert.Panics(t, func() {
+		Steps().Run(func(ctx context.Context, p *Page) error { return nil })
+	})
+	assert.Panics(t, func() { Steps().Run(nil) })
 }
