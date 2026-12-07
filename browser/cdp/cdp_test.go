@@ -1,0 +1,91 @@
+package cdp
+
+import (
+	"context"
+	"errors"
+	"net/url"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"strings"
+	"testing"
+
+	"github.com/chromedp/chromedp"
+	"github.com/chromedp/chromedp/remote"
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+	"github.com/tech-engine/goscrapy/browser"
+	"github.com/tech-engine/goscrapy/browser/browsertest"
+	"github.com/tech-engine/goscrapy/pkg/core"
+)
+
+func TestConformance(t *testing.T) {
+	d, err := newLocal(&url.URL{Scheme: "cdp", Host: "local"})
+	require.NoError(t, err)
+
+	b, err := d.Open(t.Context())
+	if core.IsPermanent(err) {
+		t.Skipf("no browser: %v", err)
+	}
+	require.NoError(t, err)
+	require.NoError(t, b.Close())
+
+	browsertest.Run(t, "cdp://local")
+}
+
+// the suite connects with cdp+ws to a browser started with a debugging port
+func TestConformanceRemote(t *testing.T) {
+	dir := t.TempDir()
+	opts := append(chromedp.DefaultExecAllocatorOptions[:], remote.WebSocket, chromedp.UserDataDir(dir))
+
+	// cleanups and not defers, the parallel subtests run after this func returns
+	allocCtx, allocCancel := chromedp.NewExecAllocator(context.Background(), opts...)
+	t.Cleanup(allocCancel)
+	ctx, cancel := chromedp.NewContext(allocCtx)
+	t.Cleanup(cancel)
+
+	if err := chromedp.Do(ctx); errors.Is(err, exec.ErrNotFound) {
+		t.Skipf("no browser: %v", err)
+	} else {
+		require.NoError(t, err)
+	}
+
+	port, err := os.ReadFile(filepath.Join(dir, "DevToolsActivePort"))
+	require.NoError(t, err)
+
+	first, _, _ := strings.Cut(string(port), "\n")
+	browsertest.Run(t, "cdp+ws://127.0.0.1:"+first)
+}
+
+func TestMissingBrowser(t *testing.T) {
+	d, err := newLocal(&url.URL{Scheme: "cdp", Host: "local", RawQuery: "exec_path=" + url.QueryEscape(t.TempDir()+"/missing")})
+	require.NoError(t, err)
+
+	_, err = d.Open(t.Context())
+	assert.True(t, core.IsPermanent(err), "%v", err)
+}
+
+func TestDSN(t *testing.T) {
+	p, err := browser.Open("cdp+wss://production-sfo.browserless.io?token=abc&max_pages=2")
+	require.NoError(t, err)
+	require.NoError(t, p.Close())
+
+	d, err := newRemote(&url.URL{Scheme: "cdp+wss", Host: "production-sfo.browserless.io", RawQuery: "token=abc"})
+	require.NoError(t, err)
+	assert.Equal(t, "wss://production-sfo.browserless.io?token=abc", d.(*driver).addr)
+
+	d, err = newRemote(&url.URL{Scheme: "cdp+ws", Host: "127.0.0.1:9222"})
+	require.NoError(t, err)
+	assert.Equal(t, "ws://127.0.0.1:9222", d.(*driver).addr)
+
+	for dsn, msg := range map[string]string{
+		"cdp://local?headless=maybe": "cdp: invalid headless",
+		"cdp://local?profile=x":      `cdp: unknown option "profile"`,
+		"cdp://chrome":               "cdp: a local browser is cdp://local",
+		"cdp:local":                  "cdp: a local browser is cdp://local",
+		"cdp+ws://":                  "cdp: the dsn has no host",
+	} {
+		_, err := browser.Open(dsn)
+		assert.ErrorContains(t, err, msg, dsn)
+	}
+}
