@@ -26,7 +26,7 @@ func (s *Spider) parse(ctx context.Context, resp core.IResponseReader) {
 	titles := resp.Css("article.product_pod h3 a").Attr("title")
 	prices := resp.Css("article.product_pod .price_color").Text()
 
-	for i := 0; i < len(titles) && i < len(prices); i++ {
+	for i := range min(len(titles), len(prices)) {
 		s.Yield(&Record{
 			Title: titles[i],
 			Price: prices[i],
