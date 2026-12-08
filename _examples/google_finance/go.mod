@@ -6,7 +6,7 @@ replace github.com/tech-engine/goscrapy => ../../
 
 require (
 	github.com/tech-engine/goscrapy v1.3.0
-	github.com/tidwall/gjson v1.18.0
+	github.com/tidwall/gjson v1.21.3
 )
 
 require (
@@ -33,7 +33,7 @@ require (
 	github.com/muesli/termenv v0.16.0 // indirect
 	github.com/rivo/uniseg v0.4.7 // indirect
 	github.com/tidwall/match v1.2.0 // indirect
-	github.com/tidwall/pretty v1.2.1 // indirect
+	github.com/tidwall/pretty v1.3.1 // indirect
 	github.com/xo/terminfo v0.0.0-20220910002029-abceb7e1c41e // indirect
 	golang.org/x/crypto v0.59.0 // indirect
 	golang.org/x/net v0.63.0 // indirect
