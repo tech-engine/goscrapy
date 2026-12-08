@@ -23,8 +23,7 @@ func TestScheduler_ScheduleAndNextRequest(t *testing.T) {
 	})
 	require.NoError(t, err)
 
-	ctx, cancel := context.WithCancel(context.Background())
-	defer cancel()
+	ctx := t.Context()
 
 	go s.Start(ctx)
 
@@ -47,8 +46,7 @@ func TestScheduler_AckNack(t *testing.T) {
 	})
 	require.NoError(t, err)
 
-	ctx, cancel := context.WithCancel(context.Background())
-	defer cancel()
+	ctx := t.Context()
 
 	go s.Start(ctx)
 

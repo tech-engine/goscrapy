@@ -161,10 +161,7 @@ func NewPool(config *Config) (engine.IWorkerPool, error) {
 		}
 		// Fallback to adaptive default
 		if maxWorkers == 0 {
-			maxWorkers = uint32(runtime.NumCPU() * 8)
-			if maxWorkers < 16 {
-				maxWorkers = 16
-			}
+			maxWorkers = max(uint32(runtime.NumCPU()*8), 16)
 		}
 	}
 
@@ -243,11 +240,9 @@ func (p *workerPool) Start(ctx context.Context) error {
 		p.spawnWorker(ctx)
 	}
 
-	p.wg.Add(1)
-	go func() {
-		defer p.wg.Done()
+	p.wg.Go(func() {
 		p.autoscaler.Start(ctx)
-	}()
+	})
 
 	// wait for shutdown
 	<-ctx.Done()
@@ -280,12 +275,10 @@ func (p *workerPool) spawnWorker(ctx context.Context) {
 
 	w := NewWorker(id, p.executor, p.workerTaskBuffer, p.results, &p.responsePool, &p.workerTaskPool, &p.resultPool, p)
 
-	p.wg.Add(1)
-	go func() {
-		defer p.wg.Done()
+	p.wg.Go(func() {
 		defer p.activeWorkers.Add(-1)
 		_ = w.Start(ctx)
-	}()
+	})
 }
 
 // despawnWorker sends a poison pill (nil) to the task buffer, causing one

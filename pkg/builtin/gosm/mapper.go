@@ -35,7 +35,7 @@ type structPlan struct {
 // Map populates target from source using tags (gos, gos_css, gos_xpath)
 func Map(source any, target any) error {
 	v := reflect.ValueOf(target)
-	if v.Kind() != reflect.Ptr || v.Elem().Kind() != reflect.Struct {
+	if v.Kind() != reflect.Pointer || v.Elem().Kind() != reflect.Struct {
 		return fmt.Errorf("target must be a pointer to a struct")
 	}
 
@@ -83,9 +83,9 @@ func buildPlan(t reflect.Type) *structPlan {
 		fp := fieldPlan{index: i}
 
 		kind := field.Type.Kind()
-		if kind == reflect.Struct || (kind == reflect.Ptr && field.Type.Elem().Kind() == reflect.Struct) {
+		if kind == reflect.Struct || (kind == reflect.Pointer && field.Type.Elem().Kind() == reflect.Struct) {
 			fp.isStruct = true
-			fp.isPtr = kind == reflect.Ptr
+			fp.isPtr = kind == reflect.Pointer
 		}
 
 		fp.jsonTag = field.Tag.Get("gos")
@@ -120,7 +120,7 @@ func unwrap(val any) any {
 
 func bindSetter(t reflect.Type) func(reflect.Value, any) {
 	switch t.Kind() {
-	case reflect.Ptr:
+	case reflect.Pointer:
 		elemType := t.Elem()
 		innerSetter := bindSetter(elemType)
 		return func(v reflect.Value, val any) {

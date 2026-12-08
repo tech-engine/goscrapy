@@ -47,8 +47,7 @@ func TestAdaptive_Scaling(t *testing.T) {
 		}
 	}()
 
-	ctx, cancel := context.WithCancel(context.Background())
-	defer cancel()
+	ctx := t.Context()
 
 	go wp.Start(ctx)
 	time.Sleep(100 * time.Millisecond)

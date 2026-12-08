@@ -131,20 +131,13 @@ func (m model) View() string {
 
 	// total lines taken by non-log components including JoinVertical newlines
 	fixedLines := headerHeight + uptimeHeight + panelsHeight + footerHeight + 4
-	available := m.height - fixedLines - 1
-
-	if available < 3 {
-		available = 3
-	}
+	available := max(m.height-fixedLines-1, 3)
 
 	// effective height for logs inside the border
-	maxLogs := available - 2
-	if maxLogs < 1 {
-		maxLogs = 1
-	}
+	maxLogs := max(available-2, 1)
 
 	logs := m.logBuffer.GetLogs()
-	logContent := ""
+	var logContent strings.Builder
 
 	start := 0
 	if len(logs) > maxLogs {
@@ -168,10 +161,10 @@ func (m model) View() string {
 		if len(l) > limit && limit > 5 {
 			l = l[:limit-3] + "..."
 		}
-		logContent += lipgloss.NewStyle().Foreground(color).Render(l) + "\n"
+		logContent.WriteString(lipgloss.NewStyle().Foreground(color).Render(l) + "\n")
 	}
 
-	logView := logStyle.Width(m.width - 4).Height(maxLogs).Render(logContent)
+	logView := logStyle.Width(m.width - 4).Height(maxLogs).Render(logContent.String())
 
 	// assemble final view
 	totalView := lipgloss.JoinVertical(

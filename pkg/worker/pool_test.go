@@ -79,8 +79,7 @@ func TestPool_ExecuteAndResults(t *testing.T) {
 	wp, err := NewPool(config)
 	assert.NoError(t, err)
 
-	ctx, cancel := context.WithCancel(context.Background())
-	defer cancel()
+	ctx := t.Context()
 
 	go wp.Start(ctx)
 

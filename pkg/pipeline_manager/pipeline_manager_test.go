@@ -153,11 +153,9 @@ func TestPipelineManager(t *testing.T) {
 	)
 	// start the pipeline with a cancellable context
 	ctx, cancel := context.WithCancel(context.Background())
-	wg.Add(1)
-	go func() {
-		defer wg.Done()
+	wg.Go(func() {
 		pipelineManager.Start(ctx)
-	}()
+	})
 	// push item to pipeline
 	pipelineManager.Push(&dummyRecord{Id: 1, Age: 19})
 	// verify what we pushed is what we get
@@ -194,11 +192,9 @@ func TestPipelineManager_Pooling(t *testing.T) {
 
 	ctx, cancel := context.WithCancel(context.Background())
 	var wg sync.WaitGroup
-	wg.Add(1)
-	go func() {
-		defer wg.Done()
+	wg.Go(func() {
 		pm.Start(ctx)
-	}()
+	})
 
 	// Push 10 items to verify pooling doesn't corrupt state
 	for i := range 10 {
