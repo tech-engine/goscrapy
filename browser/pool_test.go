@@ -456,10 +456,12 @@ func TestDSN(t *testing.T) {
 		SessionIdle: time.Minute,
 	}, p.opts)
 	assert.Equal(t, "fake://local?token=abc", fakeDSN.Load().String())
+	assert.Equal(t, 2, p.MaxConcurrency())
 
 	p, err = Open("fake://local")
 	require.NoError(t, err)
 	assert.Equal(t, Options{MaxPages: 4, PageTimeout: 45 * time.Second, MaxSessions: 16, SessionIdle: 5 * time.Minute}, p.opts)
+	assert.Equal(t, 4, p.MaxConcurrency())
 
 	for dsn, msg := range map[string]string{
 		"fake://local?max_pages=0":     "browser: invalid max_pages: must be at least 1",

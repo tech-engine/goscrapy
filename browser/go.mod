@@ -4,7 +4,7 @@ go 1.26.0
 
 require (
 	github.com/stretchr/testify v1.12.1
-	github.com/tech-engine/goscrapy v1.1.0
+	github.com/tech-engine/goscrapy v1.2.0
 )
 
 require (
