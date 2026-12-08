@@ -40,6 +40,9 @@ jobs:
       # before the go work steps, gorelease needs a clean tree
       - name: Check API compatibility
         run: go run golang.org/x/exp/cmd/gorelease@latest
+        env:
+          # the proxy's version list can lag a new tag, git has it at once
+          GONOPROXY: github.com/tech-engine/goscrapy
 
       - name: Run tests
         run: go test -race -v ./...

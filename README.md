@@ -299,7 +299,7 @@ var listPage = browser.Steps().WaitFor(".item").Run(loadAll)
 | `cdp+ws://127.0.0.1:9222` | A browser started with `--remote-debugging-port=9222` |
 | `cdp+wss://host?token=...` | A hosted browser, the query is passed on as it is |
 
-Every DSN also takes `max_pages` (default 4), `page_timeout` (45s), `retire_after` (pages before the browser is restarted, 0 never), `block` (e.g. `image,font`), `max_sessions` (sessions kept open, 16) and `session_idle` (5m). See the [JS Rendering example](./_examples/js_rendering).
+Every DSN also takes `max_pages` (default 4), `page_timeout` (45s), `retire_after` (pages before the browser is restarted, 0 never), `block` (e.g. `image,font`), `max_sessions` (sessions kept open, 16) and `session_idle` (5m). Renders run on `max_pages` workers of their own, so other requests don't wait behind them. See the [JS Rendering example](./_examples/js_rendering).
  
 ## Getting Started
 

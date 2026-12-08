@@ -465,6 +465,12 @@ func (p *Pool) Close() error {
 	return b.Close()
 }
 
+var _ downloader.IConcurrencyLimiter = (*Pool)(nil)
+
+// MaxConcurrency is max_pages, goscrapy gives the pool that many workers of its own,
+// so other requests don't wait behind renders
+func (p *Pool) MaxConcurrency() int { return p.opts.MaxPages }
+
 func (p *Pool) Name() string { return "browser" }
 
 func (p *Pool) Snapshot() stats.ComponentSnapshot {
