@@ -14,9 +14,10 @@ import (
 	"github.com/tech-engine/goscrapy/pkg/core"
 )
 
-// Set our custom transport middleware
+// Set our custom transport middleware, on a transport of its own since httptest.Server.Close
+// closes the idle connections of http.DefaultTransport, which broke the parallel subtests' requests
 var client = &http.Client{
-	Transport: MultiCookieJar(http.DefaultTransport),
+	Transport: MultiCookieJar(http.DefaultTransport.(*http.Transport).Clone()),
 }
 
 func filteredHeaders(h http.Header) http.Header {
@@ -56,7 +57,7 @@ func makeTestRequestWithClient(client *http.Client) func(string, string, http.He
 }
 
 // handlerGetCookieJar provides us our dummy server handlers
-func handlerGetCookieJar(t *testing.T) *http.ServeMux {
+func handlerGetCookieJar() *http.ServeMux {
 	mux := http.NewServeMux()
 	skipHeaders := []string{"User-Agent", "Accept-Encoding", "Cookie"}
 	// /get-cookie receives headers from client and set those headers as response cookies
@@ -110,7 +111,7 @@ func handlerGetCookieJar(t *testing.T) *http.ServeMux {
 func RunWithCookieJar(t *testing.T, key string) {
 	// Create a test server with the custom RoundTripper
 	key = strings.ToLower(key)
-	testServer := httptest.NewServer(handlerGetCookieJar(t))
+	testServer := httptest.NewServer(handlerGetCookieJar())
 	defer testServer.Close()
 
 	requester := makeTestRequestWithClient(client)
