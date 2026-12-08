@@ -233,10 +233,11 @@ func TestEngine_CallbackScheduledElsewhere(t *testing.T) {
 	sb := &callbackSpider{}
 	require.NoError(t, b.RegisterSpider(sb))
 
-	cb, ok := b.resolve(&engineTestResult{callbackName: q.names[0]})
+	cb, ok := b.resolve(&engineTestResult{request: q.reqs[0], callbackName: q.names[0]})
 	require.True(t, ok)
 	cb(t.Context(), nil)
 	assert.Equal(t, "ParseItem", sb.called)
+	assert.Empty(t, sa.called)
 
 	// unexported methods can't be found
 	_, ok = b.resolve(&engineTestResult{callbackName: q.names[1]})
@@ -247,6 +248,25 @@ func TestEngine_CallbackScheduledElsewhere(t *testing.T) {
 	require.True(t, ok)
 	cb(t.Context(), nil)
 	assert.Equal(t, "parseList", sa.called)
+}
+
+func TestEngine_ClosuresOfOneLiteral(t *testing.T) {
+	q := &engineTestQueue{engineTestScheduler: newEngineTestScheduler()}
+	eng := newTestEngine(t, q)
+
+	var got []int
+	for i := range 3 {
+		eng.Schedule(&core.Request{}, func(ctx context.Context, r core.IResponseReader) {
+			got = append(got, i)
+		})
+	}
+
+	for i, req := range q.reqs {
+		cb, ok := eng.resolve(&engineTestResult{request: req, callbackName: q.names[i]})
+		require.True(t, ok)
+		cb(t.Context(), nil)
+	}
+	assert.Equal(t, []int{0, 1, 2}, got)
 }
 
 type engineTestResult struct {

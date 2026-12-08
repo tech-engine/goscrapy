@@ -270,10 +270,25 @@ func (e *Engine[OUT]) handleResult(ctx context.Context, res IResult) {
 	cb(ctx, res.Response())
 }
 
-// resolve finds a result's callback by the name it was queued with. A process that didn't schedule it,
-// with a shared queue, has the spider's methods by their method name, see RegisterSpider.
+// the callback a request was scheduled with, for the engine that scheduled it. A shared queue drops it.
+type scheduledCallback struct {
+	name string
+	cb   core.ResponseCallback
+}
+
+type callbackKey struct{ engine any }
+
+// resolve finds a result's callback, the one its request was scheduled with, or by the name it was
+// queued with for a request from a shared queue. A process that didn't schedule it has the spider's
+// methods by their method name, see RegisterSpider.
 func (e *Engine[OUT]) resolve(res IResult) (core.ResponseCallback, bool) {
 	name := res.CallbackName()
+	if req := res.Request(); req != nil && req.Ctx != nil {
+		if s, ok := req.Ctx.Value(callbackKey{e}).(scheduledCallback); ok && s.name == name {
+			return s.cb, true
+		}
+	}
+
 	if cb, ok := e.callbackRegistry.Resolve(name); ok {
 		return cb, true
 	}
@@ -308,6 +323,15 @@ func (e *Engine[OUT]) Schedule(req *core.Request, cb core.ResponseCallback) {
 		resolved := runtime.FuncForPC(ptr).Name()
 		name, _ = e.cbNameCache.LoadOrStore(ptr, resolved)
 		e.callbackRegistry.Register(resolved, cb)
+	}
+
+	// closures of one literal share a name, so the request carries its own callback
+	if req != nil {
+		reqCtx := req.Ctx
+		if reqCtx == nil {
+			reqCtx = context.Background()
+		}
+		req.Ctx = context.WithValue(reqCtx, callbackKey{e}, scheduledCallback{name.(string), cb})
 	}
 
 	// schedule the request
