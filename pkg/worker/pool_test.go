@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
 	"github.com/tech-engine/goscrapy/pkg/core"
 )
 
@@ -22,6 +23,85 @@ func (e *poolTestExecutor) Execute(req *core.Request, res core.IResponseWriter) 
 	e.tasksProcessed.Add(1)
 	res.WriteStatusCode(200)
 	return nil
+}
+
+// laneTestExecutor holds the requests sent to the downloader slow until release is closed
+type laneTestExecutor struct {
+	release    chan struct{}
+	running    atomic.Int32
+	maxRunning atomic.Int32
+}
+
+func (e *laneTestExecutor) Execute(req *core.Request, res core.IResponseWriter) error {
+	if req.Downloader_ == "slow" {
+		n := e.running.Add(1)
+		for {
+			m := e.maxRunning.Load()
+			if n <= m || e.maxRunning.CompareAndSwap(m, n) {
+				break
+			}
+		}
+		<-e.release
+		e.running.Add(-1)
+	}
+	res.WriteStatusCode(200)
+	return nil
+}
+
+func TestPool_Lanes(t *testing.T) {
+	executor := &laneTestExecutor{release: make(chan struct{})}
+	wp, err := NewPool(&Config{
+		Executor:   executor,
+		Autoscaler: &AutoscalerConfig{MinWorkers: 2, MaxWorkers: 2},
+		Lanes:      &LanesConfig{Workers: map[string]int{"Slow": 2}},
+	})
+	require.NoError(t, err)
+
+	ctx, cancel := context.WithCancel(t.Context())
+	done := make(chan error, 1)
+	go func() { done <- wp.Start(ctx) }()
+
+	// more slow requests than all the workers, then plain ones
+	for range 6 {
+		require.NoError(t, wp.Submit(t.Context(), (&core.Request{}).Downloader("slow"), "cb", nil))
+	}
+	for range 4 {
+		require.NoError(t, wp.Submit(t.Context(), &core.Request{}, "cb", nil))
+	}
+
+	// the plain ones run while the slow ones wait for their lane
+	for range 4 {
+		select {
+		case res := <-wp.Results():
+			assert.Empty(t, res.Request().Downloader_)
+			wp.ReleaseResult(res)
+		case <-time.After(2 * time.Second):
+			t.Fatal("plain requests wait behind slow ones")
+		}
+	}
+	require.Eventually(t, func() bool { return executor.running.Load() == 2 }, time.Second, 10*time.Millisecond)
+
+	lanes := wp.(*workerPool).Lanes()
+	require.Len(t, lanes, 1)
+	assert.Equal(t, "Lane/slow", lanes[0].Name())
+	assert.Equal(t, LaneSnapshot{Workers: 2, Busy: 2, Queued: 4}, lanes[0].Snapshot())
+
+	close(executor.release)
+	for range 6 {
+		select {
+		case res := <-wp.Results():
+			assert.Equal(t, "slow", res.Request().Downloader_)
+			wp.ReleaseResult(res)
+		case <-time.After(2 * time.Second):
+			t.Fatal("slow requests didn't finish")
+		}
+	}
+	assert.Equal(t, int32(2), executor.maxRunning.Load(), "a lane runs at most its workers")
+
+	cancel()
+	require.NoError(t, <-done)
+	_, ok := <-wp.Results()
+	assert.False(t, ok, "Results channel should be closed after shutdown")
 }
 
 func TestPool_Lifecycle(t *testing.T) {

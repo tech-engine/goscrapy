@@ -8,6 +8,13 @@ GoScrapy follows [semver](https://semver.org). While we are on v0.x, a minor rel
 
 From v1.0.0 onwards, everything exported outside `internal/` stays backward compatible until v2. The `_examples`, log messages and the TUI layout aren't covered by this.
 
+## v1.2.0 (2026-12-08)
+
+### New
+
+- A named downloader that implements `downloader.IConcurrencyLimiter` gets a lane, `MaxConcurrency` workers of its own. Its requests wait in the lane instead of holding the shared workers, so other requests no longer wait behind slow ones, e.g. browser renders. When you build the worker pool yourself, `worker.Config.Lanes` sets them.
+- The TUI shows each lane's busy workers and queued requests. A lane is a stats collector named `Lane/<downloader>`, its snapshot a `worker.LaneSnapshot`.
+
 ## v1.1.1 (2026-12-08)
 
 ### Fixes

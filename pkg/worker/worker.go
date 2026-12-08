@@ -34,6 +34,8 @@ type Worker struct {
 	tracker        core.IActivityTracker
 	logger         core.ILogger
 	pool           *workerPool
+	// set for a lane's workers
+	lane *lane
 }
 
 func NewWorker(id uint16, executor IExecutor, workerTaskCh <-chan *workTask, results chan<- engine.IResult, responsePool *sync.Pool, taskPool *sync.Pool, resultPool *sync.Pool, pool *workerPool) *Worker {
@@ -106,10 +108,16 @@ func (w *Worker) execute(ctx context.Context, task *workTask) engine.IResult {
 		defer w.tracker.Dec()
 	}
 
+	if w.lane != nil {
+		w.lane.busy.Add(1)
+		defer w.lane.busy.Add(-1)
+	}
+
 	start := time.Now()
 	err := w.executor.Execute(task.req, resp)
 
-	if w.pool.autoscaler != nil {
+	// a lane's timings would skew the shared workers' scaling
+	if w.lane == nil && w.pool.autoscaler != nil {
 		w.pool.autoscaler.OnTaskDone(time.Since(start))
 	}
 

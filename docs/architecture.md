@@ -50,7 +50,7 @@ flowchart LR
 1.  **Spider**: Your custom logic defining requests and parsing. Automatically discovered via reflection.
 2.  **Engine**: The central orchestrator utilizing a **Signal Bus** for event-driven coordination.
 3.  **Scheduler**: Manages the FIFO queue of pending requests.
-4.  **Worker Pool**: A dynamic pool of workers that execute requests concurrently.
+4.  **Worker Pool**: A dynamic pool of workers that execute requests concurrently. A downloader that runs a fixed number of requests at once, e.g. a browser, gets a lane with that many workers of its own (`downloader.IConcurrencyLimiter`), so its requests don't hold the shared workers while they wait.
 5.  **HTTP Adapter**: The network layer that performs the actual data fetching (e.g., standard HTTP, TLS spoofing).
 6.  **Middlewares**: Pluggable hooks for modifying requests/responses (retries, cookies, stats). They wrap each other in list order, so the last one in the list sees the request first. A middleware that sends the request itself never calls the next one, so it must be listed first.
 7.  **Downloaders**: The last step, the one that sends the request. Requests use the default client unless they name a downloader with `req.Downloader(name)`, bound with `gos.Config.Downloaders` or a `DOWNLOADER_<NAME>` DSN, e.g. `azuretls://?profile=firefox` from the `downloader/azuretls` module. Middlewares wrap every downloader. Downloaders opened from a DSN are closed once the engine stops. A browser is a downloader too, e.g. `cdp://local` from the `browser/cdp` module renders pages in Chrome, and `browser.Render(req)` sends a request to it with the steps to run on the page.

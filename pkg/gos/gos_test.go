@@ -4,9 +4,11 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -22,6 +24,7 @@ import (
 	"github.com/tech-engine/goscrapy/pkg/middlewaremanager"
 	"github.com/tech-engine/goscrapy/pkg/scheduler"
 	ts "github.com/tech-engine/goscrapy/pkg/telemetry/stats"
+	"github.com/tech-engine/goscrapy/pkg/worker"
 )
 
 type collectPipeline struct {
@@ -326,6 +329,76 @@ func TestAppSharedQueueCallback(t *testing.T) {
 	assert.Empty(t, seeded.items)
 	require.Len(t, worked.items, 1, "the worker runs a callback it never scheduled")
 	assert.Equal(t, "rick", worked.items[0].Name)
+}
+
+// slowDownloader holds its requests until release is closed, two at a time
+type slowDownloader struct {
+	release chan struct{}
+}
+
+func (d *slowDownloader) MaxConcurrency() int { return 2 }
+
+func (d *slowDownloader) RoundTrip(req *http.Request) (*http.Response, error) {
+	select {
+	case <-d.release:
+	case <-req.Context().Done():
+		return nil, req.Context().Err()
+	}
+	return &http.Response{StatusCode: 200, Header: http.Header{}, Body: io.NopCloser(strings.NewReader("slow")), Request: req}, nil
+}
+
+// laneSpider schedules slow requests first, more than the shared workers, then plain ones
+type laneSpider struct {
+	testSpider
+	slow  *slowDownloader
+	plain atomic.Int32
+}
+
+func (s *laneSpider) Open(ctx context.Context) {
+	for range 4 {
+		s.Parse(s.Request(ctx).Url(s.url).Downloader("slow"), s.parse)
+	}
+	for range 4 {
+		s.Parse(s.Request(ctx).Url(s.url), s.parsePlain)
+	}
+}
+
+func (s *laneSpider) parsePlain(ctx context.Context, resp core.IResponseReader) {
+	if s.plain.Add(1) == 4 {
+		close(s.slow.release)
+	}
+	s.parse(ctx, resp)
+}
+
+func TestAppLanes(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		fmt.Fprint(w, "rick")
+	}))
+	t.Cleanup(srv.Close)
+
+	slow := &slowDownloader{release: make(chan struct{})}
+	app, err := New[*testutils.DummyRecord](&Config{
+		Logger:      logger.NewNoopLogger(),
+		Downloaders: map[string]http.RoundTripper{"slow": slow},
+		Autoscaler:  &worker.AutoscalerConfig{MinWorkers: 2, MaxWorkers: 2},
+	})
+	require.NoError(t, err)
+
+	pipeline := &collectPipeline{}
+	app.WithPipelines(pipeline)
+	app.RegisterSpider(&laneSpider{testSpider: testSpider{ICoreSpider: app, url: srv.URL}, slow: slow})
+
+	hub := ts.NewTelemetryHub(nil)
+	app.WithTelemetry(hub, nil)
+
+	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
+	defer cancel()
+
+	go app.Start(ctx)
+	require.NoError(t, app.Wait(true))
+	require.NoError(t, ctx.Err(), "plain requests must not wait behind slow ones")
+	assert.Len(t, pipeline.items, 8)
+	assert.Equal(t, worker.LaneSnapshot{Workers: 2}, hub.Snapshot().Components["Lane/slow"])
 }
 
 func TestAppWaitCancel(t *testing.T) {
