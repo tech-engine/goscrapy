@@ -4,12 +4,18 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"net/http"
 	"time"
+
+	"github.com/tech-engine/goscrapy/pkg/core"
+	httpnative "github.com/tech-engine/goscrapy/pkg/executor_adapters/http_native"
+	"github.com/tech-engine/goscrapy/pkg/worker"
 )
 
 // Page is the page a script drives. Its methods run at once, within the render's time.
 type Page struct {
 	ctx    context.Context
+	req    *http.Request
 	driver PageDriver
 	res    *Result
 	doc    *Document
@@ -102,6 +108,20 @@ func (p *Page) Eval(js string, out any) error {
 // HTML returns the DOM as it is now
 func (p *Page) HTML() ([]byte, error) {
 	return p.driver.HTML(p.ctx)
+}
+
+// Snapshot returns the page as it is now as a response, like the one the render returns,
+// so selectors and gosm work on it
+func (p *Page) Snapshot() (core.IResponseReader, error) {
+	resp, err := p.response(p.req.Context())
+	if err != nil {
+		return nil, err
+	}
+
+	r := worker.NewResponse()
+	r.WriteRequest(resp.Request)
+	httpnative.HTTPRequestAdapterResponse(r, resp)
+	return r, nil
 }
 
 // URL returns the page's URL now
