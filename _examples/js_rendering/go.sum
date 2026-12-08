@@ -58,10 +58,10 @@ github.com/stretchr/testify v1.12.1 h1:EuwCh5fleGS7H32xRwO3wRGT7DxrDhLAT6FF8MpWD
 github.com/stretchr/testify v1.12.1/go.mod h1:MDEgiDPPsNp5cuIrHPPCyornHKgEVbtFUmoNlxoYthg=
 github.com/tech-engine/goscrapy v1.1.0 h1:PSpI6cjdovzuIQyzo+PJ77r13mdkQpen1FeSRA6vrek=
 github.com/tech-engine/goscrapy v1.1.0/go.mod h1:QnaTScFnKSnPJ0W42S2ErnFyFh2XOgX7wmlpMADUcwo=
-github.com/tech-engine/goscrapy/browser v0.1.0 h1:w9MGL7IGlf4gi52wmLdYwr4gkuDaHC7eWUEwYewKINg=
-github.com/tech-engine/goscrapy/browser v0.1.0/go.mod h1:KPB2ZEC0DKgkhOIg1P4oicGu3N2ttq7F2M6BhC8B5Ls=
-github.com/tech-engine/goscrapy/browser/cdp v0.2.0 h1:07bZBoonCxYPI6JH5XMQJ+aVCZZ4r4FmXt7PtYWMqAw=
-github.com/tech-engine/goscrapy/browser/cdp v0.2.0/go.mod h1:jPZsq3l8fHo1GRGJGwKpB8zqn+ZoJo/rK6rQdsVzg9o=
+github.com/tech-engine/goscrapy/browser v0.2.0 h1:meuyEXzUCHP9M4oNpw6AjPHLMLoQPnQHdYRSi6Or8kQ=
+github.com/tech-engine/goscrapy/browser v0.2.0/go.mod h1:KPB2ZEC0DKgkhOIg1P4oicGu3N2ttq7F2M6BhC8B5Ls=
+github.com/tech-engine/goscrapy/browser/cdp v0.3.0 h1:IaRc2tWVOzDmbfXWsireGpXq0n2LXCj/PhsEEH9Bxbs=
+github.com/tech-engine/goscrapy/browser/cdp v0.3.0/go.mod h1:ZIi2+IqojRhe2ELVPFQZ6IC0AdDvLw/IHoCwGMsQx4c=
 github.com/tidwall/gjson v1.18.0 h1:FIDeeyB800efLX89e5a8Y0BNH+LOngJyGrIWxG2FKQY=
 github.com/tidwall/gjson v1.18.0/go.mod h1:/wbyibRr2FHMks5tjHJ5F8dMZh3AcwJEMf5vlfC0lxk=
 github.com/tidwall/match v1.1.1/go.mod h1:eRSPERbgtNPcGhD8UCthc6PmLEQXEWd3PRB5JTxsfmM=
