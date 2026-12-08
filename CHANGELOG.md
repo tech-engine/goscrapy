@@ -8,6 +8,19 @@ GoScrapy follows [semver](https://semver.org). While we are on v0.x, a minor rel
 
 From v1.0.0 onwards, everything exported outside `internal/` stays backward compatible until v2. The `_examples`, log messages and the TUI layout aren't covered by this.
 
+## v1.3.0 (2026-12-08)
+
+### New
+
+- `gos.Config.DupeStore` drops duplicate requests when they're scheduled, before they take a queue slot or a worker. A dropped one emits `RequestDropped` with `engine.ErrDuplicateRequest`, it's no longer a failed request with an error log and `Spider.Error`. `engine.NewDupeStore` keeps the keys in memory, a store that implements `engine.IDupeStore` and is shared, e.g. on Redis, dedupes across processes.
+- `req.Fingerprint()` returns the key, the same one the DupeFilter middleware uses, so a store keeps its keys when you move over. `req.DontFilter()` lets a request through, e.g. to fetch a page again.
+- Projects from `goscrapy startproject` drop duplicates this way instead of with the DupeFilter middleware.
+
+### Fixes
+
+- `RequestDropped` is emitted when the scheduler rejects a request, e.g. a full queue, it was never emitted. The "schedule rejected" warning is logged once, as it says.
+- The DupeFilter middleware counts the cookie jar, so the same URL fetched with two jars, e.g. two accounts, is no longer a duplicate. Requests with a jar get new keys.
+
 ## v1.2.0 (2026-12-08)
 
 ### New
