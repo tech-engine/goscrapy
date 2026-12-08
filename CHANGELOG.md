@@ -8,6 +8,13 @@ GoScrapy follows [semver](https://semver.org). While we are on v0.x, a minor rel
 
 From v1.0.0 onwards, everything exported outside `internal/` stays backward compatible until v2. The `_examples`, log messages and the TUI layout aren't covered by this.
 
+## v1.1.1 (2026-12-08)
+
+### Fixes
+
+- Fixed a process not finding a callback another process scheduled on a shared task queue, e.g. Redis, so the task was dropped with `callback not found`. Exported spider methods are now found by their name. Unexported ones still run only in a process that scheduled them itself.
+- Fixed closures made from the same function literal, e.g. in a loop, all running as the first one scheduled. A request now runs the callback it was scheduled with.
+
 ## v1.1.0 (2026-12-07)
 
 ### New
