@@ -53,6 +53,8 @@ type Engine[OUT any] struct {
 	cbNameCache      sync.Map
 	taskCounter      ITaskCounter
 	dupeStore        IDupeStore
+	// the first rejected schedule is logged, the rest only signal
+	rejected sync.Once
 	// held by watchIdle while it decides, Schedule holds it for reading
 	idleMu sync.RWMutex
 	// last decision of watchIdle
@@ -352,7 +354,12 @@ func (e *Engine[OUT]) Schedule(req *core.Request, cb core.ResponseCallback) {
 
 	// schedule the request
 	if err := e.scheduler.Schedule(req, name.(string)); err != nil {
-		e.logger.Warnf("schedule rejected (further errors suppressed): %v", err)
+		e.rejected.Do(func() {
+			e.logger.Warnf("schedule rejected (further errors suppressed): %v", err)
+		})
+		if req != nil {
+			e.signals.EmitRequestDropped(req.Ctx, req, err)
+		}
 		if counted {
 			e.activeCount.Add(-1)
 		}
