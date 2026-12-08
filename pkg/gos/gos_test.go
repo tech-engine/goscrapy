@@ -388,6 +388,9 @@ func TestAppLanes(t *testing.T) {
 	app.WithPipelines(pipeline)
 	app.RegisterSpider(&laneSpider{testSpider: testSpider{ICoreSpider: app, url: srv.URL}, slow: slow})
 
+	hub := ts.NewTelemetryHub(nil)
+	app.WithTelemetry(hub, nil)
+
 	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
 	defer cancel()
 
@@ -395,6 +398,7 @@ func TestAppLanes(t *testing.T) {
 	require.NoError(t, app.Wait(true))
 	require.NoError(t, ctx.Err(), "plain requests must not wait behind slow ones")
 	assert.Len(t, pipeline.items, 8)
+	assert.Equal(t, worker.LaneSnapshot{Workers: 2}, hub.Snapshot().Components["Lane/slow"])
 }
 
 func TestAppWaitCancel(t *testing.T) {

@@ -2,7 +2,9 @@ package tui
 
 import (
 	"fmt"
+	"maps"
 	"os"
+	"slices"
 	"strings"
 	"time"
 
@@ -11,6 +13,7 @@ import (
 	"github.com/tech-engine/goscrapy/pkg/builtin/middlewares"
 	"github.com/tech-engine/goscrapy/pkg/core"
 	"github.com/tech-engine/goscrapy/pkg/telemetry/stats"
+	"github.com/tech-engine/goscrapy/pkg/worker"
 )
 
 var (
@@ -121,6 +124,22 @@ func (m model) View() string {
 	statusBox := boxStyle.Width(m.width/2 - 4).MaxHeight(8).Render(lipgloss.JoinVertical(lipgloss.Left, statusRows...))
 
 	panels := lipgloss.JoinHorizontal(lipgloss.Top, statsBox, statusBox)
+
+	// a row per lane, by downloader
+	laneRows := []string{metricLabelStyle.Render("Lanes:")}
+	for _, name := range slices.Sorted(maps.Keys(m.currSnap.Components)) {
+		lane, ok := m.currSnap.Components[name].(worker.LaneSnapshot)
+		if !ok {
+			continue
+		}
+		laneRows = append(laneRows, fmt.Sprintf("  %s: %s", strings.TrimPrefix(name, "Lane/"),
+			metricValueStyle.Render(fmt.Sprintf("%d/%d busy, %d queued", lane.Busy, lane.Workers, lane.Queued))))
+	}
+	if len(laneRows) > 1 {
+		lanesBox := boxStyle.Padding(0, 1).Width(m.width - 5).Render(lipgloss.JoinVertical(lipgloss.Left, laneRows...))
+		panels = lipgloss.JoinVertical(lipgloss.Left, panels, lanesBox)
+	}
+
 	footer := "Press 'q' or 'Ctrl+C' to exit dashboard and return to terminal"
 
 	// height budgeting to prevent overflow
@@ -161,7 +180,8 @@ func (m model) View() string {
 		if len(l) > limit && limit > 5 {
 			l = l[:limit-3] + "..."
 		}
-		logContent.WriteString(lipgloss.NewStyle().Foreground(color).Render(l) + "\n")
+		logContent.WriteString(lipgloss.NewStyle().Foreground(color).Render(l))
+		logContent.WriteString("\n")
 	}
 
 	logView := logStyle.Width(m.width - 4).Height(maxLogs).Render(logContent.String())

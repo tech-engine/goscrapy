@@ -81,6 +81,11 @@ func TestPool_Lanes(t *testing.T) {
 	}
 	require.Eventually(t, func() bool { return executor.running.Load() == 2 }, time.Second, 10*time.Millisecond)
 
+	lanes := wp.(*workerPool).Lanes()
+	require.Len(t, lanes, 1)
+	assert.Equal(t, "Lane/slow", lanes[0].Name())
+	assert.Equal(t, LaneSnapshot{Workers: 2, Busy: 2, Queued: 4}, lanes[0].Snapshot())
+
 	close(executor.release)
 	for range 6 {
 		select {

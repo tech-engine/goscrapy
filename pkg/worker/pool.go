@@ -369,6 +369,15 @@ func (p *workerPool) lane(req *core.Request) *lane {
 	return p.lanes[req.Downloader_]
 }
 
+// Lanes returns a stats collector for each lane
+func (p *workerPool) Lanes() []ts.IStatsCollector {
+	colls := make([]ts.IStatsCollector, 0, len(p.lanes))
+	for _, l := range p.lanes {
+		colls = append(colls, l)
+	}
+	return colls
+}
+
 func (p *workerPool) Results() <-chan engine.IResult {
 	return p.results
 }

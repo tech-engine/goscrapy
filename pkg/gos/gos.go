@@ -297,6 +297,11 @@ func (gos *App[OUT]) Start(ctx context.Context) error {
 		if coll, ok := gos.WorkerPool.(ts.IStatsCollector); ok {
 			gos.hub.AddCollector(coll)
 		}
+		if pool, ok := gos.WorkerPool.(interface{ Lanes() []ts.IStatsCollector }); ok {
+			for _, coll := range pool.Lanes() {
+				gos.hub.AddCollector(coll)
+			}
+		}
 		for _, rt := range gos.router.Named() {
 			if coll, ok := rt.(ts.IStatsCollector); ok {
 				gos.hub.AddCollector(coll)
