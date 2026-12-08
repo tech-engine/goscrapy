@@ -291,6 +291,36 @@ var listPage = browser.Steps().WaitFor(".item").Run(loadAll)
 
 `Run` takes a named func or a method, not a closure, as the spec carries its name. Its errors are retried unless wrapped with `core.Permanent`.
 
+A script that's a spider method can `Yield` and `Parse` as it goes, while the page is still open. `p.Snapshot()` returns the page as it is now as a response, so selectors and Gosm work on it:
+
+```go
+// clicks through results that change in place, yielding each page as it shows
+func (s *Spider) allPages(ctx context.Context, p *browser.Page) error {
+    for {
+        snap, err := p.Snapshot()
+        if err != nil {
+            return err
+        }
+        for _, title := range snap.Css(".result .title").Text() {
+            s.Yield(&Record{Title: title})
+        }
+
+        next, err := p.Visible(".next")
+        if err != nil || !next {
+            return err
+        }
+        if err := p.Click(".next"); err != nil {
+            return err
+        }
+        if err := p.WaitIdle(); err != nil {
+            return err
+        }
+    }
+}
+```
+
+A method needs its spider, so build its spec in `New`, e.g. `spider.listPage = browser.Steps().WaitFor(".result").Run(spider.allPages)`. Items it yielded aren't taken back when the render fails, so a retry yields them again.
+
 `req.Proxy` works per request. Without a `CookieJar` each render gets a browser context of its own, so cookies don't carry over. Requests with the same `CookieJar` and proxy share a session instead, a context whose cookies and storage last between renders, so a login done in the browser carries over. The browser's cookies also come back as `Set-Cookie`, so with `middlewares.MultiCookieJar` plain requests in that jar send them too.
 
 | DSN | |

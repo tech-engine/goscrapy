@@ -277,6 +277,21 @@ func Run(t *testing.T, dsn string) {
 		s.expect(t, resp, ".item", "from script")
 	})
 
+	t.Run("Snapshot", func(t *testing.T) {
+		t.Parallel()
+		_, res := s.render(t, browser.Steps().Run(snapshotScript), s.request("/click"))
+		before, _ := res.Values["before"].(core.IResponseReader)
+		after, _ := res.Values["after"].(core.IResponseReader)
+		if before == nil || after == nil {
+			t.Fatalf("the script kept no snapshots")
+		}
+		s.expect(t, before, ".clicked", "")
+		s.expect(t, after, ".clicked", "clicked")
+		if after.StatusCode() != http.StatusOK || after.Request().URL.Path != "/click" {
+			t.Errorf("got %d %s, want 200 /click", after.StatusCode(), after.Request().URL.Path)
+		}
+	})
+
 	t.Run("Session", func(t *testing.T) {
 		t.Parallel()
 		s.render(t, browser.Steps(), s.request("/cookie").CookieJar("browsertest-a"))
@@ -330,6 +345,29 @@ func formScript(ctx context.Context, p *browser.Page) error {
 		return err
 	}
 	return p.Navigate(strings.Replace(u, "/form", "/script", 1))
+}
+
+// snapshotScript keeps the page before and after a click
+func snapshotScript(ctx context.Context, p *browser.Page) error {
+	before, err := p.Snapshot()
+	if err != nil {
+		return err
+	}
+	p.Set("before", before)
+
+	if err := p.Click("#more"); err != nil {
+		return err
+	}
+	if err := p.WaitFor(".clicked"); err != nil {
+		return err
+	}
+
+	after, err := p.Snapshot()
+	if err != nil {
+		return err
+	}
+	p.Set("after", after)
+	return nil
 }
 
 func (s *suite) request(path string) *core.Request {

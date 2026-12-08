@@ -528,6 +528,36 @@ func TestRunScript(t *testing.T) {
 	assert.False(t, core.IsPermanent(err))
 }
 
+func snapshotScript(ctx context.Context, p *Page) error {
+	snap, err := p.Snapshot()
+	if err != nil {
+		return err
+	}
+	p.Set("snap", snap)
+	return nil
+}
+
+func TestSnapshot(t *testing.T) {
+	d := &fakeDriver{}
+	p := New(d, nil)
+	defer p.Close()
+
+	resp, err := send(t.Context(), p, Steps().Run(snapshotScript).Render(newRequest()))
+	require.NoError(t, err)
+	assert.Equal(t, []string{"navigate http://example.com/start goscrapy", "html", "html"}, d.pages[0].calls)
+
+	res := resp.Request.Context().Value(resultKey{}).(*Result)
+	snap, ok := res.Values["snap"].(core.IResponseReader)
+	require.True(t, ok)
+
+	// the same as the response the render returns
+	assert.Equal(t, resp.StatusCode, snap.StatusCode())
+	assert.Equal(t, resp.Header, snap.Header())
+	assert.Len(t, snap.Cookies(), 2)
+	assert.Equal(t, "http://example.com/final", snap.Request().URL.String())
+	assert.Equal(t, []string{"rendered"}, snap.Css("p.x").Text())
+}
+
 func TestSessions(t *testing.T) {
 	d := &fakeDriver{}
 	p := New(d, &Options{MaxSessions: 2})

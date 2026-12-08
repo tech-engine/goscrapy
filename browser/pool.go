@@ -282,19 +282,32 @@ func (p *Pool) render(ctx context.Context, req *http.Request, s spec, block []st
 	}
 
 	res := &Result{}
-	page := &Page{ctx: ctx, driver: pd, res: res, doc: doc}
+	page := &Page{ctx: ctx, req: req, driver: pd, res: res, doc: doc}
 	for i, st := range s.Steps {
 		if err := st.run(page); err != nil {
 			return nil, fmt.Errorf("browser: step %d %s: %w", i+1, st.Do, err)
 		}
 	}
 
-	html, err := pd.HTML(ctx)
+	resp, err := page.response(context.WithValue(req.Context(), resultKey{}, res))
+	if err != nil {
+		return nil, err
+	}
+
+	if res.Captured, err = pd.Captured(ctx); err != nil {
+		return nil, fmt.Errorf("browser: captured: %w", err)
+	}
+	return resp, nil
+}
+
+// response is the page as it is now, ctx is its request's
+func (p *Page) response(ctx context.Context) (*http.Response, error) {
+	html, err := p.driver.HTML(p.ctx)
 	if err != nil {
 		return nil, fmt.Errorf("browser: html: %w", err)
 	}
 
-	pageURL, err := pd.URL(ctx)
+	pageURL, err := p.driver.URL(p.ctx)
 	if err != nil {
 		return nil, fmt.Errorf("browser: url: %w", err)
 	}
@@ -304,17 +317,13 @@ func (p *Pool) render(ctx context.Context, req *http.Request, s spec, block []st
 		return nil, fmt.Errorf("browser: url: %w", err)
 	}
 
-	if res.Captured, err = pd.Captured(ctx); err != nil {
-		return nil, fmt.Errorf("browser: captured: %w", err)
-	}
-
-	cookies, err := pd.Cookies(ctx)
+	cookies, err := p.driver.Cookies(p.ctx)
 	if err != nil {
 		return nil, fmt.Errorf("browser: cookies: %w", err)
 	}
 
 	// the status and headers of the last document, a script may have navigated
-	doc = page.doc
+	doc := p.doc
 
 	// the body is the DOM as text, not what the server encoded
 	header := doc.Header.Clone()
@@ -328,7 +337,7 @@ func (p *Pool) render(ctx context.Context, req *http.Request, s spec, block []st
 	// the browser's cookies replace the document's, so a cookie jar around the downloader gets
 	// the ones scripts set too
 	header.Del("Set-Cookie")
-	host := req.URL.Hostname()
+	host := p.req.URL.Hostname()
 	for _, c := range cookies {
 		// a host only cookie of the request's host stays one, the jar takes no Domain for an IP.
 		// The ones of other hosts keep theirs, so the jar drops them.
@@ -341,7 +350,7 @@ func (p *Pool) render(ctx context.Context, req *http.Request, s spec, block []st
 	}
 
 	// like the http adapter, the request holds the final url
-	r := req.Clone(context.WithValue(req.Context(), resultKey{}, res))
+	r := p.req.Clone(ctx)
 	r.URL = u
 
 	return &http.Response{
