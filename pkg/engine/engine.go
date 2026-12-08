@@ -6,6 +6,7 @@ import (
 	"os"
 	"runtime"
 	"strconv"
+	"strings"
 	"sync"
 	"sync/atomic"
 
@@ -259,7 +260,7 @@ func (e *Engine[OUT]) handleResult(ctx context.Context, res IResult) {
 		return
 	}
 
-	cb, ok := e.callbackRegistry.Resolve(res.CallbackName())
+	cb, ok := e.resolve(res)
 	if !ok {
 		e.logger.Errorf("callback not found: %s", res.CallbackName())
 		return
@@ -267,6 +268,21 @@ func (e *Engine[OUT]) handleResult(ctx context.Context, res IResult) {
 
 	// run the callback
 	cb(ctx, res.Response())
+}
+
+// resolve finds a result's callback by the name it was queued with. A process that didn't schedule it,
+// with a shared queue, has the spider's methods by their method name, see RegisterSpider.
+func (e *Engine[OUT]) resolve(res IResult) (core.ResponseCallback, bool) {
+	name := res.CallbackName()
+	if cb, ok := e.callbackRegistry.Resolve(name); ok {
+		return cb, true
+	}
+
+	// a method value is named e.g. pkg.(*Spider).ParseItem-fm
+	if method, ok := strings.CutSuffix(name, "-fm"); ok {
+		return e.callbackRegistry.Resolve(method[strings.LastIndexByte(method, '.')+1:])
+	}
+	return nil, false
 }
 
 func (e *Engine[OUT]) Schedule(req *core.Request, cb core.ResponseCallback) {
@@ -303,7 +319,9 @@ func (e *Engine[OUT]) Schedule(req *core.Request, cb core.ResponseCallback) {
 	}
 }
 
-// scans the spider for callback methods and registers them
+// scans the spider for callback methods and registers them by name, so a process runs the ones another
+// process scheduled on a shared queue. Unexported ones can't be found, a process runs those once it
+// scheduled them itself.
 func (e *Engine[OUT]) RegisterSpider(spider any) error {
 	v := reflect.ValueOf(spider)
 	t := v.Type()
