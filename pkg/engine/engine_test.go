@@ -2,6 +2,7 @@ package engine
 
 import (
 	"context"
+	"errors"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -9,6 +10,8 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"github.com/tech-engine/goscrapy/pkg/core"
+	"github.com/tech-engine/goscrapy/pkg/logger"
+	"github.com/tech-engine/goscrapy/pkg/signal"
 )
 
 type engineTestScheduler struct {
@@ -193,9 +196,14 @@ type engineTestQueue struct {
 	*engineTestScheduler
 	reqs  []*core.Request
 	names []string
+	// returned by Schedule when set, e.g. a full queue
+	err error
 }
 
 func (q *engineTestQueue) Schedule(req *core.Request, cbName string) error {
+	if q.err != nil {
+		return q.err
+	}
 	q.reqs = append(q.reqs, req)
 	q.names = append(q.names, cbName)
 	return nil
@@ -267,6 +275,79 @@ func TestEngine_ClosuresOfOneLiteral(t *testing.T) {
 		cb(t.Context(), nil)
 	}
 	assert.Equal(t, []int{0, 1, 2}, got)
+}
+
+func TestEngine_DropsDuplicates(t *testing.T) {
+	q := &engineTestQueue{engineTestScheduler: newEngineTestScheduler()}
+	signals := signal.New[any]()
+	eng, err := New(&Config[any]{
+		Scheduler:       q,
+		WorkerPool:      newEngineTestWorkerPool(),
+		PipelineManager: &engineTestPipelineManager{},
+		Signals:         signals,
+		DupeStore:       NewDupeStore(0),
+	})
+	require.NoError(t, err)
+
+	var dropped []error
+	signals.OnRequestDropped(func(_ context.Context, _ *core.Request, err error) {
+		dropped = append(dropped, err)
+	})
+
+	cb := func(context.Context, core.IResponseReader) {}
+	newRequest := func() *core.Request { return (&core.Request{}).Url("http://example.com/a") }
+	eng.Schedule(newRequest(), cb)
+	eng.Schedule(newRequest(), cb)
+	eng.Schedule(newRequest().DontFilter(), cb)
+	eng.Schedule(newRequest().CookieJar("account1"), cb)
+
+	assert.Len(t, q.reqs, 3, "the duplicate isn't queued")
+	assert.Equal(t, []error{ErrDuplicateRequest}, dropped)
+	assert.Equal(t, int64(3), eng.ActiveCount(), "the duplicate isn't counted")
+}
+
+// counts warnings
+type warnLogger struct {
+	core.ILogger
+	warns atomic.Int32
+}
+
+func (l *warnLogger) Warnf(string, ...any) { l.warns.Add(1) }
+
+func TestEngine_RejectedRequestDropped(t *testing.T) {
+	q := &engineTestQueue{engineTestScheduler: newEngineTestScheduler(), err: errors.New("queue full")}
+	signals := signal.New[any]()
+	log := &warnLogger{ILogger: logger.NewNoopLogger()}
+	eng, err := New(&Config[any]{
+		Scheduler:       q,
+		WorkerPool:      newEngineTestWorkerPool(),
+		PipelineManager: &engineTestPipelineManager{},
+		Signals:         signals,
+		Logger:          log,
+	})
+	require.NoError(t, err)
+
+	var dropped []error
+	signals.OnRequestDropped(func(_ context.Context, _ *core.Request, err error) {
+		dropped = append(dropped, err)
+	})
+
+	for range 3 {
+		eng.Schedule((&core.Request{}).Url("http://example.com/a"), func(context.Context, core.IResponseReader) {})
+	}
+	assert.Equal(t, []error{q.err, q.err, q.err}, dropped)
+	assert.Equal(t, int32(1), log.warns.Load(), "further errors suppressed, as the warning says")
+	assert.Zero(t, eng.ActiveCount())
+}
+
+func TestEngine_NoDupeStoreKeepsDuplicates(t *testing.T) {
+	q := &engineTestQueue{engineTestScheduler: newEngineTestScheduler()}
+	eng := newTestEngine(t, q)
+
+	cb := func(context.Context, core.IResponseReader) {}
+	eng.Schedule((&core.Request{}).Url("http://example.com/a"), cb)
+	eng.Schedule((&core.Request{}).Url("http://example.com/a"), cb)
+	assert.Len(t, q.reqs, 2)
 }
 
 type engineTestResult struct {

@@ -401,6 +401,61 @@ func TestAppLanes(t *testing.T) {
 	assert.Equal(t, worker.LaneSnapshot{Workers: 2}, hub.Snapshot().Components["Lane/slow"])
 }
 
+// dupeSpider schedules one page five times
+type dupeSpider struct {
+	testSpider
+	errors atomic.Int32
+}
+
+func (s *dupeSpider) Open(ctx context.Context) {
+	for range 5 {
+		s.Parse(s.Request(ctx).Url(s.url), s.parse)
+	}
+}
+
+func (s *dupeSpider) Error(ctx context.Context, err error) { s.errors.Add(1) }
+
+func TestAppDupeStore(t *testing.T) {
+	var hits atomic.Int32
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		hits.Add(1)
+		fmt.Fprint(w, "rick")
+	}))
+	t.Cleanup(srv.Close)
+
+	app, err := New[*testutils.DummyRecord](&Config{
+		Logger:    logger.NewNoopLogger(),
+		DupeStore: engine.NewDupeStore(0),
+	})
+	require.NoError(t, err)
+
+	pipeline := &collectPipeline{}
+	app.WithPipelines(pipeline)
+
+	var mu sync.Mutex
+	var dropped []error
+	app.OnRequestDropped(func(_ context.Context, _ *core.Request, err error) {
+		mu.Lock()
+		defer mu.Unlock()
+		dropped = append(dropped, err)
+	})
+
+	spider := &dupeSpider{testSpider: testSpider{ICoreSpider: app, url: srv.URL}}
+	app.RegisterSpider(spider)
+
+	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
+	defer cancel()
+
+	go app.Start(ctx)
+	require.NoError(t, app.Wait(true))
+	require.NoError(t, ctx.Err(), "duplicates must not keep the engine busy")
+
+	assert.Equal(t, int32(1), hits.Load())
+	assert.Len(t, pipeline.items, 1)
+	assert.Equal(t, []error{engine.ErrDuplicateRequest, engine.ErrDuplicateRequest, engine.ErrDuplicateRequest, engine.ErrDuplicateRequest}, dropped)
+	assert.Zero(t, spider.errors.Load(), "a duplicate isn't an error")
+}
+
 func TestAppWaitCancel(t *testing.T) {
 	pipeline := &collectPipeline{done: make(chan struct{})}
 	app := newTestApp(t, pipeline)

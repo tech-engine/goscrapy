@@ -1,6 +1,7 @@
 package engine
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"os"
@@ -29,7 +30,9 @@ type Config[OUT any] struct {
 	Signals          *signal.Bus[OUT]
 	ResultHandlers   uint
 	// set when the task queue is shared across processes
-	TaskCounter     ITaskCounter
+	TaskCounter ITaskCounter
+	// set to drop duplicate requests when they're scheduled, see core.Request.Fingerprint
+	DupeStore       IDupeStore
 	shutdownTimeout time.Duration
 }
 
@@ -49,6 +52,9 @@ type Engine[OUT any] struct {
 	signals          *signal.Bus[OUT]
 	cbNameCache      sync.Map
 	taskCounter      ITaskCounter
+	dupeStore        IDupeStore
+	// the first rejected schedule is logged, the rest only signal
+	rejected sync.Once
 	// held by watchIdle while it decides, Schedule holds it for reading
 	idleMu sync.RWMutex
 	// last decision of watchIdle
@@ -96,6 +102,7 @@ func New[OUT any](config *Config[OUT]) (*Engine[OUT], error) {
 		logger:           config.Logger,
 		signals:          config.Signals,
 		taskCounter:      config.TaskCounter,
+		dupeStore:        config.DupeStore,
 	}
 
 	if engine.resultHandlers == 0 {
@@ -305,6 +312,17 @@ func (e *Engine[OUT]) Schedule(req *core.Request, cb core.ResponseCallback) {
 		return
 	}
 
+	// a duplicate is dropped before it takes a queue slot or a worker
+	if e.dupeStore != nil && req != nil && !req.DontFilter_ {
+		if key, err := req.Fingerprint(); err != nil {
+			e.logger.Warnf("can't fingerprint %s, scheduling it anyway: %v", req.URL, err)
+		} else if e.dupeStore.Add(key) {
+			e.logger.Debugf("duplicate request dropped: %s", req.URL)
+			e.signals.EmitRequestDropped(cmp.Or(req.Ctx, context.Background()), req, ErrDuplicateRequest)
+			return
+		}
+	}
+
 	// a shared queue counts it until it's pulled
 	counted := e.taskCounter == nil
 	if counted {
@@ -336,7 +354,12 @@ func (e *Engine[OUT]) Schedule(req *core.Request, cb core.ResponseCallback) {
 
 	// schedule the request
 	if err := e.scheduler.Schedule(req, name.(string)); err != nil {
-		e.logger.Warnf("schedule rejected (further errors suppressed): %v", err)
+		e.rejected.Do(func() {
+			e.logger.Warnf("schedule rejected (further errors suppressed): %v", err)
+		})
+		if req != nil {
+			e.signals.EmitRequestDropped(req.Ctx, req, err)
+		}
 		if counted {
 			e.activeCount.Add(-1)
 		}
