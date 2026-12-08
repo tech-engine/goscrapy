@@ -45,19 +45,19 @@ func buildBatchRequest(ticker string) (string, string) {
 		{id: "nBEQBc", req: []any{nBEQBcType, 3, []any{t}}},
 	}
 
-	rpcids := ""
+	var rpcids strings.Builder
 	var batchData [][]any
 	for i, r := range requests {
 		if i > 0 {
-			rpcids += ","
+			rpcids.WriteString(",")
 		}
-		rpcids += r.id
+		rpcids.WriteString(r.id)
 		reqJSON, _ := json.Marshal(r.req)
 		batchData = append(batchData, []any{r.id, string(reqJSON), nil, fmt.Sprintf("%d", i+1)})
 	}
 
 	outerJSON, _ := json.Marshal([]any{batchData})
-	return fmt.Sprintf("f.req=%s", url.QueryEscape(string(outerJSON))), rpcids
+	return fmt.Sprintf("f.req=%s", url.QueryEscape(string(outerJSON))), rpcids.String()
 }
 
 // parseBatchResults extracts individual RPC results from Google's chunked response format.

@@ -37,7 +37,7 @@ func (r *Record) RecordKeys() []string {
 	numFields := dataType.NumField()
 	keys := make([]string, numFields)
 
-	for i := 0; i < numFields; i++ {
+	for i := range numFields {
 		field := dataType.Field(i)
 		csvTag := field.Tag.Get("csv")
 		keys[i] = csvTag
@@ -58,7 +58,7 @@ func (r *Record) RecordFlat() []any {
 
 	slice := make([]any, inputType.NumField())
 
-	for i := 0; i < inputType.NumField(); i++ {
+	for i := range inputType.NumField() {
 		slice[i] = inputValue.Field(i).Interface()
 	}
 	return slice

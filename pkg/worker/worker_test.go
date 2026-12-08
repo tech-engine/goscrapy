@@ -34,8 +34,7 @@ func TestWorker_ExecuteAndResults(t *testing.T) {
 
 	w := NewWorker(1, executor, workerTaskCh, results, respPool, taskPool, resultPool, wp)
 
-	ctx, cancel := context.WithCancel(context.Background())
-	defer cancel()
+	ctx := t.Context()
 
 	done := make(chan struct{})
 	go func() {

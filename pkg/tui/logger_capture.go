@@ -30,8 +30,7 @@ func (lb *LogBuffer) Write(p []byte) (n int, err error) {
 	defer lb.mu.Unlock()
 
 	// we split by newline and add each as a separate entry
-	lines := strings.Split(string(p), "\n")
-	for _, line := range lines {
+	for line := range strings.SplitSeq(string(p), "\n") {
 		trimmed := strings.TrimSpace(line)
 		if trimmed == "" {
 			continue

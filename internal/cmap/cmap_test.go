@@ -118,7 +118,7 @@ func TestCMapConcurrency(t *testing.T) {
 
 	cmap := NewCMap[string, string](WithSize(5))
 
-	for i := 0; i < 100; i++ {
+	for i := range 100 {
 		t.Run(fmt.Sprintf("%d", i), func(t *testing.T) {
 			t.Parallel()
 			for _, tc := range testCases {

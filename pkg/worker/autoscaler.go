@@ -154,10 +154,7 @@ func (a *autoscaler) adjust(ctx context.Context, target uint16) {
 		return
 	}
 
-	cooldown := a.scalingWindow / 2
-	if cooldown < 200*time.Millisecond {
-		cooldown = 200 * time.Millisecond
-	}
+	cooldown := max(a.scalingWindow/2, 200*time.Millisecond)
 	lastScaleTime := a.lastScaleTime.Load()
 	if lastScaleTime > 0 && time.Since(time.Unix(0, lastScaleTime)) < cooldown {
 		return
@@ -168,12 +165,12 @@ func (a *autoscaler) adjust(ctx context.Context, target uint16) {
 	if target > current {
 		diff := target - current
 		a.logger.Debugf("Scaling UP: %d -> %d (+%d workers)", current, target, diff)
-		for i := uint16(0); i < diff; i++ {
+		for range diff {
 			a.spawnWorkerFn(ctx)
 		}
 	} else if target < current {
 		diff := current - target
-		for i := uint16(0); i < diff; i++ {
+		for range diff {
 			a.despawnWorkerFn()
 		}
 	}

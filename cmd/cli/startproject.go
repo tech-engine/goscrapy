@@ -238,11 +238,9 @@ func checkGoToolchain() error {
 }
 
 func getGoVersionFromMod(content string) string {
-	lines := strings.Split(content, "\n")
-	for _, line := range lines {
+	for line := range strings.SplitSeq(content, "\n") {
 		line = strings.TrimSpace(line)
-		if strings.HasPrefix(line, "go ") {
-			v := strings.TrimPrefix(line, "go ")
+		if v, ok := strings.CutPrefix(line, "go "); ok {
 			if idx := strings.Index(v, "//"); idx != -1 {
 				v = strings.TrimSpace(v[:idx])
 			}

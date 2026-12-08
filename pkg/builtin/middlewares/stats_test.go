@@ -54,7 +54,7 @@ func TestStats_Concurrent(t *testing.T) {
 	const iterations = 50
 
 	wg.Add(iterations * 2)
-	for i := 0; i < iterations; i++ {
+	for range iterations {
 		go func() {
 			defer wg.Done()
 			req, _ := http.NewRequest("GET", "http://test.com", nil)

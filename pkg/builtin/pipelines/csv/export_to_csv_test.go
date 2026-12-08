@@ -55,10 +55,10 @@ func TestExport2CSV_Concurrent(t *testing.T) {
 	totalItems := numWorkers * itemsPerWorker
 
 	wg.Add(numWorkers)
-	for i := 0; i < numWorkers; i++ {
+	for i := range numWorkers {
 		go func() {
 			defer wg.Done()
-			for j := 0; j < itemsPerWorker; j++ {
+			for j := range itemsPerWorker {
 				record := &testutils.DummyRecord{
 					Id:   fmt.Sprintf("%d-%d", i, j),
 					Name: "worker",

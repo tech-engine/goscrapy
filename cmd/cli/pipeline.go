@@ -110,7 +110,7 @@ func findPipelinesPath() (string, bool) {
 	// Search upwards for go.mod to find the project root
 	root := cwd
 	hasMod := false
-	for depth := 0; depth < maxSearchDepth; depth++ {
+	for range maxSearchDepth {
 		if _, err := os.Stat(filepath.Join(root, "go.mod")); err == nil {
 			hasMod = true
 			break

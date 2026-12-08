@@ -25,7 +25,7 @@ func (o *DummyRecord) Record() *DummyRecord {
 }
 
 func (o *DummyRecord) RecordKeys() []string {
-	dataType := reflect.TypeOf(DummyRecord{})
+	dataType := reflect.TypeFor[DummyRecord]()
 	if dataType.Kind() != reflect.Struct {
 		panic("Record is not a struct")
 	}
@@ -33,7 +33,7 @@ func (o *DummyRecord) RecordKeys() []string {
 	numFields := dataType.NumField()
 	keys := make([]string, numFields)
 
-	for i := 0; i < numFields; i++ {
+	for i := range numFields {
 		field := dataType.Field(i)
 		csvTag := field.Tag.Get("csv")
 		keys[i] = csvTag
@@ -53,7 +53,7 @@ func (o *DummyRecord) RecordFlat() []any {
 
 	slice := make([]any, inputType.NumField())
 
-	for i := 0; i < inputType.NumField(); i++ {
+	for i := range inputType.NumField() {
 		slice[i] = inputValue.Field(i).Interface()
 	}
 	return slice
