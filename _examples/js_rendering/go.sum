@@ -18,8 +18,8 @@ github.com/charmbracelet/x/cellbuf v0.0.15 h1:ur3pZy0o6z/R7EylET877CBxaiE1Sp1GMx
 github.com/charmbracelet/x/cellbuf v0.0.15/go.mod h1:J1YVbR7MUuEGIFPCaaZ96KDl5NoS0DAWkskup+mOY+Q=
 github.com/charmbracelet/x/term v0.2.2 h1:xVRT/S2ZcKdhhOuSP4t5cLi5o+JxklsoEObBSgfgZRk=
 github.com/charmbracelet/x/term v0.2.2/go.mod h1:kF8CY5RddLWrsgVwpw4kAa6TESp6EB5y3uxGLeCqzAI=
-github.com/chromedp/cdproto v0.161.2 h1:uKbynxpBFOyENak95S1sIA7Gyc4AhFEdYBVhoKnOSm4=
-github.com/chromedp/cdproto v0.161.2/go.mod h1:h68JaIuFr9o3yiayxEYhBdvaxgYO3shDrPSYhNlyfu0=
+github.com/chromedp/cdproto v0.161.3 h1:XcsosEdAO31vl21cMFF2Gb7NTf8+wvuBjJNGK+0tZaM=
+github.com/chromedp/cdproto v0.161.3/go.mod h1:h68JaIuFr9o3yiayxEYhBdvaxgYO3shDrPSYhNlyfu0=
 github.com/chromedp/chromedp v0.24.6 h1:w7oBXJ0OUJ/3175vXdRkDXQDHRvieCCRJkBa24XEtVE=
 github.com/chromedp/chromedp v0.24.6/go.mod h1:o9EBg6rB57R25JMXR6QMIHdik4D2hiMXM0bZae58RIk=
 github.com/clipperhouse/displaywidth v0.11.0 h1:lBc6kY44VFw+TDx4I8opi/EtL9m20WSEFgwIwO+UVM8=
@@ -58,10 +58,10 @@ github.com/stretchr/testify v1.12.1 h1:EuwCh5fleGS7H32xRwO3wRGT7DxrDhLAT6FF8MpWD
 github.com/stretchr/testify v1.12.1/go.mod h1:MDEgiDPPsNp5cuIrHPPCyornHKgEVbtFUmoNlxoYthg=
 github.com/tech-engine/goscrapy v1.3.0 h1:AuGJAlZXdllNJAUB6hsvvJ2SmvBoQVf729CMFNRVxjE=
 github.com/tech-engine/goscrapy v1.3.0/go.mod h1:QnaTScFnKSnPJ0W42S2ErnFyFh2XOgX7wmlpMADUcwo=
-github.com/tech-engine/goscrapy/browser v0.3.0 h1:oLOj/c3QO0pj0SvVLvYIlSDKyZTEdvFMRaId+6ZhyaY=
-github.com/tech-engine/goscrapy/browser v0.3.0/go.mod h1:yx09GPG4txKJHgq+1zF9R9uk8irBFp+tBBxggjKnqjQ=
-github.com/tech-engine/goscrapy/browser/cdp v0.3.0 h1:IaRc2tWVOzDmbfXWsireGpXq0n2LXCj/PhsEEH9Bxbs=
-github.com/tech-engine/goscrapy/browser/cdp v0.3.0/go.mod h1:ZIi2+IqojRhe2ELVPFQZ6IC0AdDvLw/IHoCwGMsQx4c=
+github.com/tech-engine/goscrapy/browser v0.4.0 h1:58ANoz9Bpk1bf3bgjP61RDih2NnvdZOv+oqmJtz6OFI=
+github.com/tech-engine/goscrapy/browser v0.4.0/go.mod h1:sC4xk12VsR35VqRGBvTvVRf942BXoFbW+b4oWf2h2Ow=
+github.com/tech-engine/goscrapy/browser/cdp v0.3.1 h1:5EThzaBZt8MMHbOrkRyz+uuS6nuWJzDs77ABEk9u/vc=
+github.com/tech-engine/goscrapy/browser/cdp v0.3.1/go.mod h1:etT4zGoIc+zF+hFZbHa/FYBENJRJVhPKzRjtI9eL/3U=
 github.com/tidwall/gjson v1.18.0 h1:FIDeeyB800efLX89e5a8Y0BNH+LOngJyGrIWxG2FKQY=
 github.com/tidwall/gjson v1.18.0/go.mod h1:/wbyibRr2FHMks5tjHJ5F8dMZh3AcwJEMf5vlfC0lxk=
 github.com/tidwall/match v1.1.1/go.mod h1:eRSPERbgtNPcGhD8UCthc6PmLEQXEWd3PRB5JTxsfmM=
