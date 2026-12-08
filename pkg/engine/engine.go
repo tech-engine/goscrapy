@@ -6,6 +6,7 @@ import (
 	"os"
 	"runtime"
 	"strconv"
+	"strings"
 	"sync"
 	"sync/atomic"
 
@@ -259,7 +260,7 @@ func (e *Engine[OUT]) handleResult(ctx context.Context, res IResult) {
 		return
 	}
 
-	cb, ok := e.callbackRegistry.Resolve(res.CallbackName())
+	cb, ok := e.resolve(res)
 	if !ok {
 		e.logger.Errorf("callback not found: %s", res.CallbackName())
 		return
@@ -267,6 +268,36 @@ func (e *Engine[OUT]) handleResult(ctx context.Context, res IResult) {
 
 	// run the callback
 	cb(ctx, res.Response())
+}
+
+// the callback a request was scheduled with, for the engine that scheduled it. A shared queue drops it.
+type scheduledCallback struct {
+	name string
+	cb   core.ResponseCallback
+}
+
+type callbackKey struct{ engine any }
+
+// resolve finds a result's callback, the one its request was scheduled with, or by the name it was
+// queued with for a request from a shared queue. A process that didn't schedule it has the spider's
+// methods by their method name, see RegisterSpider.
+func (e *Engine[OUT]) resolve(res IResult) (core.ResponseCallback, bool) {
+	name := res.CallbackName()
+	if req := res.Request(); req != nil && req.Ctx != nil {
+		if s, ok := req.Ctx.Value(callbackKey{e}).(scheduledCallback); ok && s.name == name {
+			return s.cb, true
+		}
+	}
+
+	if cb, ok := e.callbackRegistry.Resolve(name); ok {
+		return cb, true
+	}
+
+	// a method value is named e.g. pkg.(*Spider).ParseItem-fm
+	if method, ok := strings.CutSuffix(name, "-fm"); ok {
+		return e.callbackRegistry.Resolve(method[strings.LastIndexByte(method, '.')+1:])
+	}
+	return nil, false
 }
 
 func (e *Engine[OUT]) Schedule(req *core.Request, cb core.ResponseCallback) {
@@ -294,6 +325,15 @@ func (e *Engine[OUT]) Schedule(req *core.Request, cb core.ResponseCallback) {
 		e.callbackRegistry.Register(resolved, cb)
 	}
 
+	// closures of one literal share a name, so the request carries its own callback
+	if req != nil {
+		reqCtx := req.Ctx
+		if reqCtx == nil {
+			reqCtx = context.Background()
+		}
+		req.Ctx = context.WithValue(reqCtx, callbackKey{e}, scheduledCallback{name.(string), cb})
+	}
+
 	// schedule the request
 	if err := e.scheduler.Schedule(req, name.(string)); err != nil {
 		e.logger.Warnf("schedule rejected (further errors suppressed): %v", err)
@@ -303,7 +343,9 @@ func (e *Engine[OUT]) Schedule(req *core.Request, cb core.ResponseCallback) {
 	}
 }
 
-// scans the spider for callback methods and registers them
+// scans the spider for callback methods and registers them by name, so a process runs the ones another
+// process scheduled on a shared queue. Unexported ones can't be found, a process runs those once it
+// scheduled them itself.
 func (e *Engine[OUT]) RegisterSpider(spider any) error {
 	v := reflect.ValueOf(spider)
 	t := v.Type()
@@ -311,7 +353,7 @@ func (e *Engine[OUT]) RegisterSpider(spider any) error {
 	e.logger.Debugf("Discovering callbacks for spider: %T", spider)
 
 	count := 0
-	cbType := reflect.TypeOf((*core.ResponseCallback)(nil)).Elem()
+	cbType := reflect.TypeFor[core.ResponseCallback]()
 
 	for i := range t.NumMethod() {
 		method := v.Method(i)
@@ -328,25 +370,25 @@ func (e *Engine[OUT]) RegisterSpider(spider any) error {
 
 	// auto discover spider signals
 	if method, ok := t.MethodByName("Open"); ok {
-		if fn, ok := v.Method(method.Index).Interface().(func(context.Context)); ok {
+		if fn, ok := reflect.TypeAssert[func(context.Context)](v.Method(method.Index)); ok {
 			e.signals.OnSpiderOpened(fn)
 			e.logger.Debugf("  -> auto-discovered signal: Open")
 		}
 	}
 	if method, ok := t.MethodByName("Idle"); ok {
-		if fn, ok := v.Method(method.Index).Interface().(func(context.Context)); ok {
+		if fn, ok := reflect.TypeAssert[func(context.Context)](v.Method(method.Index)); ok {
 			e.signals.OnSpiderIdle(fn)
 			e.logger.Debugf("  -> auto-discovered signal: Idle")
 		}
 	}
 	if method, ok := t.MethodByName("Close"); ok {
-		if fn, ok := v.Method(method.Index).Interface().(func(context.Context)); ok {
+		if fn, ok := reflect.TypeAssert[func(context.Context)](v.Method(method.Index)); ok {
 			e.signals.OnSpiderClosed(fn)
 			e.logger.Debugf("  -> auto-discovered signal: Close")
 		}
 	}
 	if method, ok := t.MethodByName("Error"); ok {
-		if fn, ok := v.Method(method.Index).Interface().(func(context.Context, error)); ok {
+		if fn, ok := reflect.TypeAssert[func(context.Context, error)](v.Method(method.Index)); ok {
 			e.signals.OnSpiderError(fn)
 			e.logger.Debugf("  -> auto-discovered signal: Error")
 		}

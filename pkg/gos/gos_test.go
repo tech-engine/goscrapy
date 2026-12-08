@@ -269,6 +269,65 @@ func TestAppWaitSharedQueue(t *testing.T) {
 	assert.Len(t, worked.items, 2, "the worker must not exit before the seeder's request is done")
 }
 
+// itemSpider only seeds when seed is set, a worker then knows ParseItem only by its name
+type itemSpider struct {
+	testSpider
+	seed bool
+}
+
+func (s *itemSpider) Open(ctx context.Context) {
+	if s.seed {
+		s.Parse(s.Request(ctx).Url(s.url), s.ParseItem)
+	}
+}
+
+func (s *itemSpider) ParseItem(ctx context.Context, resp core.IResponseReader) {
+	s.Yield(&testutils.DummyRecord{Id: "1", Name: string(resp.Bytes())})
+}
+
+func TestAppSharedQueueCallback(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		fmt.Fprint(w, "rick")
+	}))
+	t.Cleanup(srv.Close)
+
+	queue := &sharedQueue{}
+	newApp := func(pull, seed bool) (*App[*testutils.DummyRecord], *collectPipeline) {
+		app, err := New[*testutils.DummyRecord](&Config{
+			Logger:    logger.NewNoopLogger(),
+			TaskQueue: &queueView{sharedQueue: queue, pull: pull},
+		})
+		require.NoError(t, err)
+
+		pipeline := &collectPipeline{}
+		app.WithPipelines(pipeline)
+		app.RegisterSpider(&itemSpider{testSpider: testSpider{ICoreSpider: app, url: srv.URL}, seed: seed})
+		return app, pipeline
+	}
+
+	seeder, seeded := newApp(false, true)
+	worker, worked := newApp(true, false)
+
+	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
+	defer cancel()
+
+	go seeder.Start(ctx)
+	require.Eventually(t, func() bool {
+		n, _ := queue.Pending(ctx)
+		return n == 1
+	}, 5*time.Second, 10*time.Millisecond)
+	go worker.Start(ctx)
+
+	seederErr := make(chan error, 1)
+	go func() { seederErr <- seeder.Wait(true) }()
+	require.NoError(t, worker.Wait(true))
+	require.NoError(t, <-seederErr)
+
+	assert.Empty(t, seeded.items)
+	require.Len(t, worked.items, 1, "the worker runs a callback it never scheduled")
+	assert.Equal(t, "rick", worked.items[0].Name)
+}
+
 func TestAppWaitCancel(t *testing.T) {
 	pipeline := &collectPipeline{done: make(chan struct{})}
 	app := newTestApp(t, pipeline)

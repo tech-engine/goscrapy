@@ -25,13 +25,13 @@ func newEngineTestScheduler() *engineTestScheduler {
 func (s *engineTestScheduler) Start(ctx context.Context) error {
 	s.started = true
 	<-ctx.Done()
-	s.stop(ctx)
+	s.stop()
 	return nil
 }
 func (s *engineTestScheduler) IsActive() bool {
 	return s.isActive.Load()
 }
-func (s *engineTestScheduler) stop(ctx context.Context) error {
+func (s *engineTestScheduler) stop() error {
 	s.isActive.Store(false)
 	return nil
 }
@@ -188,11 +188,93 @@ func TestEngine_GracefulShutdownWithResults(t *testing.T) {
 	assert.True(t, callbackCalled.Load(), "Callback should have been executed before engine stopped")
 }
 
+// keeps what's scheduled, like a task queue
+type engineTestQueue struct {
+	*engineTestScheduler
+	reqs  []*core.Request
+	names []string
+}
+
+func (q *engineTestQueue) Schedule(req *core.Request, cbName string) error {
+	q.reqs = append(q.reqs, req)
+	q.names = append(q.names, cbName)
+	return nil
+}
+
+func newTestEngine(t *testing.T, s IScheduler) *Engine[any] {
+	eng, err := New(&Config[any]{
+		Scheduler:       s,
+		WorkerPool:      newEngineTestWorkerPool(),
+		PipelineManager: &engineTestPipelineManager{},
+	})
+	require.NoError(t, err)
+	return eng
+}
+
+type callbackSpider struct{ called string }
+
+func (s *callbackSpider) ParseItem(ctx context.Context, r core.IResponseReader) {
+	s.called = "ParseItem"
+}
+
+func (s *callbackSpider) parseList(ctx context.Context, r core.IResponseReader) {
+	s.called = "parseList"
+}
+
+func TestEngine_CallbackScheduledElsewhere(t *testing.T) {
+	q := &engineTestQueue{engineTestScheduler: newEngineTestScheduler()}
+	a := newTestEngine(t, q)
+	sa := &callbackSpider{}
+	a.Schedule(&core.Request{}, sa.ParseItem)
+	a.Schedule(&core.Request{}, sa.parseList)
+
+	// another process, with its own spider, pulls them from the shared queue
+	b := newTestEngine(t, newEngineTestScheduler())
+	sb := &callbackSpider{}
+	require.NoError(t, b.RegisterSpider(sb))
+
+	cb, ok := b.resolve(&engineTestResult{request: q.reqs[0], callbackName: q.names[0]})
+	require.True(t, ok)
+	cb(t.Context(), nil)
+	assert.Equal(t, "ParseItem", sb.called)
+	assert.Empty(t, sa.called)
+
+	// unexported methods can't be found
+	_, ok = b.resolve(&engineTestResult{callbackName: q.names[1]})
+	assert.False(t, ok)
+
+	// the process that scheduled them runs both
+	cb, ok = a.resolve(&engineTestResult{callbackName: q.names[1]})
+	require.True(t, ok)
+	cb(t.Context(), nil)
+	assert.Equal(t, "parseList", sa.called)
+}
+
+func TestEngine_ClosuresOfOneLiteral(t *testing.T) {
+	q := &engineTestQueue{engineTestScheduler: newEngineTestScheduler()}
+	eng := newTestEngine(t, q)
+
+	var got []int
+	for i := range 3 {
+		eng.Schedule(&core.Request{}, func(ctx context.Context, r core.IResponseReader) {
+			got = append(got, i)
+		})
+	}
+
+	for i, req := range q.reqs {
+		cb, ok := eng.resolve(&engineTestResult{request: req, callbackName: q.names[i]})
+		require.True(t, ok)
+		cb(t.Context(), nil)
+	}
+	assert.Equal(t, []int{0, 1, 2}, got)
+}
+
 type engineTestResult struct {
+	request      *core.Request
 	callbackName string
 }
 
-func (r *engineTestResult) Request() *core.Request         { return nil }
+func (r *engineTestResult) Request() *core.Request         { return r.request }
 func (r *engineTestResult) Response() core.IResponseReader { return nil }
 func (r *engineTestResult) CallbackName() string           { return r.callbackName }
 func (r *engineTestResult) TaskHandle() core.TaskHandle    { return nil }
