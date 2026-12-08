@@ -153,7 +153,7 @@ GoScrapy uses a central signal bus to decouple various components and provide ho
 | | `ItemDropped` | An item was explicitly dropped by a pipeline using `engine.ErrDropItem`. |
 | | `ItemError` | A pipeline returned a non-nil error while processing an item. |
 | **Request** | `RequestScheduled` | A new request has been added to the scheduler. |
-| | `RequestDropped` | A request was dropped due to a full queue or other limitations. |
+| | `RequestDropped` | A request was dropped as a duplicate or because the queue was full. |
 | | `RequestError` | A request failed during execution (e.g., network timeout). |
 | | `ResponseReceived` | A response has been received from the downloader and is about to be parsed. |
 
@@ -301,6 +301,20 @@ var listPage = browser.Steps().WaitFor(".item").Run(loadAll)
 
 Every DSN also takes `max_pages` (default 4), `page_timeout` (45s), `retire_after` (pages before the browser is restarted, 0 never), `block` (e.g. `image,font`), `max_sessions` (sessions kept open, 16) and `session_idle` (5m). Renders run on `max_pages` workers of their own, so other requests don't wait behind them. See the [JS Rendering example](./_examples/js_rendering).
  
+## Duplicate Requests
+
+A request already seen is dropped when it's scheduled, before it takes a queue slot or a worker. Projects from `goscrapy startproject` set it up in `settings.go` and pass it to `gos.New` in `base.go`:
+
+```go
+// Drops duplicate requests when they're scheduled, nil keeps them.
+// Fetch a page again with req.DontFilter().
+var DUPESTORE = engine.NewDupeStore(0)
+```
+
+A request is a duplicate when its method, URL, headers, body, downloader, hints and cookie jar match one seen before, see `req.Fingerprint()`. A dropped one emits `RequestDropped` with `engine.ErrDuplicateRequest`. `engine.NewDupeStore` keeps the keys in memory, `0` for no limit. With a task queue shared across processes, a shared store that implements `engine.IDupeStore`, e.g. on Redis, dedupes across all of them.
+
+The `DupeFilter` middleware still works and has the same keys. Use one or the other, a store shared by both would drop every request.
+ 
 ## Getting Started
 
 > [!IMPORTANT]
@@ -394,8 +408,8 @@ type Spider struct {
 }
 
 func New(ctx context.Context) (*Spider, error) {
-	// Initialize the application
-	app, err := gos.New[*Record]()
+	// Initialize the application, DUPESTORE from settings.go drops duplicate requests
+	app, err := gos.New[*Record](&gos.Config{DupeStore: DUPESTORE})
 	if err != nil {
 		return nil, err
 	}
