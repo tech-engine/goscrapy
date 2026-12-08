@@ -32,6 +32,8 @@ type Config struct {
 	Logger      core.ILogger
 	TaskQueue   scheduler.ITaskQueue
 	Autoscaler  *worker.AutoscalerConfig
+	// drops duplicate requests when they're scheduled, e.g. engine.NewDupeStore(0), nil keeps them
+	DupeStore engine.IDupeStore
 }
 
 func DefaultConfig() *Config {
@@ -155,6 +157,7 @@ func New[OUT any](configs ...*Config) (*App[OUT], error) {
 		Signals:         appSignals,
 		Logger:          l.WithName("Engine"),
 		TaskCounter:     counter,
+		DupeStore:       config.DupeStore,
 	}
 
 	eng, err := engine.New(engCfg)

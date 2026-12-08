@@ -11,6 +11,7 @@ import (
 	"sync"
 
 	"github.com/tech-engine/goscrapy/pkg/core"
+	"github.com/tech-engine/goscrapy/pkg/engine"
 	"github.com/tech-engine/goscrapy/pkg/middlewaremanager"
 	"golang.org/x/crypto/blake2b"
 )
@@ -33,48 +34,6 @@ type IDupeStore interface {
 type Config struct {
 	Store      IDupeStore
 	MaxEntries int
-}
-
-// default inmemory deduplication store
-type mapStore struct {
-	seen       map[[32]byte]struct{}
-	mu         sync.RWMutex
-	maxEntries int
-}
-
-func newMapStore(maxEntries int) *mapStore {
-	initialCap := 1024
-	if maxEntries > 0 && maxEntries < initialCap {
-		initialCap = maxEntries
-	}
-	return &mapStore{
-		seen:       make(map[[32]byte]struct{}, initialCap),
-		maxEntries: maxEntries,
-	}
-}
-
-func (s *mapStore) Add(key [32]byte) bool {
-	s.mu.RLock()
-	_, seen := s.seen[key]
-	s.mu.RUnlock()
-	if seen {
-		return true
-	}
-
-	s.mu.Lock()
-	defer s.mu.Unlock()
-
-	if _, ok := s.seen[key]; ok {
-		return true
-	}
-
-	// stop tracking if limit reached, if maxEntries=0, it' unlimited, please note
-	if s.maxEntries > 0 && len(s.seen) >= s.maxEntries {
-		return false
-	}
-
-	s.seen[key] = struct{}{}
-	return false
 }
 
 func generateRequestFingerprint(r *http.Request) ([32]byte, error) {
@@ -156,7 +115,7 @@ func DupeFilter(cfg ...*Config) middlewaremanager.Middleware {
 	if c.Store != nil {
 		store = c.Store
 	} else {
-		store = newMapStore(c.MaxEntries)
+		store = engine.NewDupeStore(c.MaxEntries)
 	}
 
 	return func(next http.RoundTripper) http.RoundTripper {

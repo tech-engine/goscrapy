@@ -26,6 +26,8 @@ type Request struct {
 	Proxy_       string
 	Hints_       map[string]string
 	Downloader_  string
+	// see DontFilter, it isn't sent to a shared queue since dedupe is done when scheduling
+	DontFilter_ bool
 }
 
 func (r *Request) Context(ctx context.Context) *Request {
@@ -133,6 +135,12 @@ func (r *Request) Downloader(name string) *Request {
 	return r
 }
 
+// DontFilter lets this request through dedupe, e.g. to fetch a page again
+func (r *Request) DontFilter() *Request {
+	r.DontFilter_ = true
+	return r
+}
+
 // Meta sets a value in the request metadata map. It initializes the map if it's nil.
 func (r *Request) Meta(key string, val any) *Request {
 	if r.Meta_ == nil {
@@ -152,6 +160,7 @@ func (r *Request) Clone() *Request {
 		Proxy_:       r.Proxy_,
 		Hints_:       maps.Clone(r.Hints_),
 		Downloader_:  r.Downloader_,
+		DontFilter_:  r.DontFilter_,
 	}
 
 	if r.URL != nil {

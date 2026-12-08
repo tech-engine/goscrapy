@@ -71,7 +71,8 @@ func TestRequestCloneIsIndependent(t *testing.T) {
 		MaxRetries(2).
 		Proxy("http://proxy:8080").
 		Hint("a.b", "1").
-		Downloader("Stealth")
+		Downloader("Stealth").
+		DontFilter()
 
 	clone := req.Clone()
 	assert.Equal(t, t.Context(), clone.Ctx)
@@ -79,6 +80,7 @@ func TestRequestCloneIsIndependent(t *testing.T) {
 	assert.Equal(t, "jar", clone.CookieJarKey)
 	assert.Equal(t, "http://proxy:8080", clone.Proxy_)
 	assert.Equal(t, "stealth", clone.Downloader_)
+	assert.True(t, clone.DontFilter_)
 
 	clone.URL.Path = "/b"
 	clone.SetHeader("X-A", "2")

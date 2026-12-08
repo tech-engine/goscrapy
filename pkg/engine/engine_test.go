@@ -9,6 +9,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"github.com/tech-engine/goscrapy/pkg/core"
+	"github.com/tech-engine/goscrapy/pkg/signal"
 )
 
 type engineTestScheduler struct {
@@ -267,6 +268,45 @@ func TestEngine_ClosuresOfOneLiteral(t *testing.T) {
 		cb(t.Context(), nil)
 	}
 	assert.Equal(t, []int{0, 1, 2}, got)
+}
+
+func TestEngine_DropsDuplicates(t *testing.T) {
+	q := &engineTestQueue{engineTestScheduler: newEngineTestScheduler()}
+	signals := signal.New[any]()
+	eng, err := New(&Config[any]{
+		Scheduler:       q,
+		WorkerPool:      newEngineTestWorkerPool(),
+		PipelineManager: &engineTestPipelineManager{},
+		Signals:         signals,
+		DupeStore:       NewDupeStore(0),
+	})
+	require.NoError(t, err)
+
+	var dropped []error
+	signals.OnRequestDropped(func(_ context.Context, _ *core.Request, err error) {
+		dropped = append(dropped, err)
+	})
+
+	cb := func(context.Context, core.IResponseReader) {}
+	newRequest := func() *core.Request { return (&core.Request{}).Url("http://example.com/a") }
+	eng.Schedule(newRequest(), cb)
+	eng.Schedule(newRequest(), cb)
+	eng.Schedule(newRequest().DontFilter(), cb)
+	eng.Schedule(newRequest().CookieJar("account1"), cb)
+
+	assert.Len(t, q.reqs, 3, "the duplicate isn't queued")
+	assert.Equal(t, []error{ErrDuplicateRequest}, dropped)
+	assert.Equal(t, int64(3), eng.ActiveCount(), "the duplicate isn't counted")
+}
+
+func TestEngine_NoDupeStoreKeepsDuplicates(t *testing.T) {
+	q := &engineTestQueue{engineTestScheduler: newEngineTestScheduler()}
+	eng := newTestEngine(t, q)
+
+	cb := func(context.Context, core.IResponseReader) {}
+	eng.Schedule((&core.Request{}).Url("http://example.com/a"), cb)
+	eng.Schedule((&core.Request{}).Url("http://example.com/a"), cb)
+	assert.Len(t, q.reqs, 2)
 }
 
 type engineTestResult struct {

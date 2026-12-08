@@ -11,4 +11,7 @@ var (
 
 	// signals to drop an item from the pipeline
 	ErrDropItem = errors.New("drop item")
+
+	// passed to RequestDropped for a request dropped as a duplicate
+	ErrDuplicateRequest = errors.New("duplicate request")
 )
