@@ -25,13 +25,13 @@ func newEngineTestScheduler() *engineTestScheduler {
 func (s *engineTestScheduler) Start(ctx context.Context) error {
 	s.started = true
 	<-ctx.Done()
-	s.stop(ctx)
+	s.stop()
 	return nil
 }
 func (s *engineTestScheduler) IsActive() bool {
 	return s.isActive.Load()
 }
-func (s *engineTestScheduler) stop(ctx context.Context) error {
+func (s *engineTestScheduler) stop() error {
 	s.isActive.Store(false)
 	return nil
 }

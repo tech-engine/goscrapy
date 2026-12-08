@@ -353,7 +353,7 @@ func (e *Engine[OUT]) RegisterSpider(spider any) error {
 	e.logger.Debugf("Discovering callbacks for spider: %T", spider)
 
 	count := 0
-	cbType := reflect.TypeOf((*core.ResponseCallback)(nil)).Elem()
+	cbType := reflect.TypeFor[core.ResponseCallback]()
 
 	for i := range t.NumMethod() {
 		method := v.Method(i)
@@ -370,25 +370,25 @@ func (e *Engine[OUT]) RegisterSpider(spider any) error {
 
 	// auto discover spider signals
 	if method, ok := t.MethodByName("Open"); ok {
-		if fn, ok := v.Method(method.Index).Interface().(func(context.Context)); ok {
+		if fn, ok := reflect.TypeAssert[func(context.Context)](v.Method(method.Index)); ok {
 			e.signals.OnSpiderOpened(fn)
 			e.logger.Debugf("  -> auto-discovered signal: Open")
 		}
 	}
 	if method, ok := t.MethodByName("Idle"); ok {
-		if fn, ok := v.Method(method.Index).Interface().(func(context.Context)); ok {
+		if fn, ok := reflect.TypeAssert[func(context.Context)](v.Method(method.Index)); ok {
 			e.signals.OnSpiderIdle(fn)
 			e.logger.Debugf("  -> auto-discovered signal: Idle")
 		}
 	}
 	if method, ok := t.MethodByName("Close"); ok {
-		if fn, ok := v.Method(method.Index).Interface().(func(context.Context)); ok {
+		if fn, ok := reflect.TypeAssert[func(context.Context)](v.Method(method.Index)); ok {
 			e.signals.OnSpiderClosed(fn)
 			e.logger.Debugf("  -> auto-discovered signal: Close")
 		}
 	}
 	if method, ok := t.MethodByName("Error"); ok {
-		if fn, ok := v.Method(method.Index).Interface().(func(context.Context, error)); ok {
+		if fn, ok := reflect.TypeAssert[func(context.Context, error)](v.Method(method.Index)); ok {
 			e.signals.OnSpiderError(fn)
 			e.logger.Debugf("  -> auto-discovered signal: Error")
 		}
