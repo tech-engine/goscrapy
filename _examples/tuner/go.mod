@@ -2,7 +2,7 @@ module tuner
 
 go 1.26.0
 
-require github.com/tech-engine/goscrapy v1.1.1
+require github.com/tech-engine/goscrapy v1.2.0
 
 require (
 	github.com/andybalholm/cascadia v1.3.3 // indirect

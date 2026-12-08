@@ -3,8 +3,8 @@ module js_rendering
 go 1.26.0
 
 require (
-	github.com/tech-engine/goscrapy v1.1.1
-	github.com/tech-engine/goscrapy/browser v0.2.0
+	github.com/tech-engine/goscrapy v1.2.0
+	github.com/tech-engine/goscrapy/browser v0.3.0
 	github.com/tech-engine/goscrapy/browser/cdp v0.3.0
 )
 
