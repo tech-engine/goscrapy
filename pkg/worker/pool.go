@@ -6,6 +6,7 @@ import (
 	"os"
 	"runtime"
 	"strconv"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -33,6 +34,7 @@ type Config struct {
 	Logger        core.ILogger
 	EnableMetrics bool
 	Signals       signal.RequestBus
+	Lanes         *LanesConfig
 }
 
 // WorkerPoolSnapshot is returned by the worker pool collector.
@@ -92,6 +94,7 @@ type workerPool struct {
 	signals          signal.RequestBus
 	isActive         atomic.Bool
 	maxDrainBytes    int64
+	lanes            map[string]*lane
 }
 
 func (p *workerPool) Name() string { return "WorkerPool" }
@@ -230,6 +233,19 @@ func NewPool(config *Config) (engine.IWorkerPool, error) {
 		return &result{}
 	}
 
+	if config.Lanes != nil {
+		for name, workers := range config.Lanes.Workers {
+			if workers <= 0 {
+				continue
+			}
+			if p.lanes == nil {
+				p.lanes = make(map[string]*lane)
+			}
+			name = strings.ToLower(name)
+			p.lanes[name] = &lane{name: name, workers: workers, tasks: make(chan *workTask, queueSize)}
+		}
+	}
+
 	p.isActive.Store(true)
 	return p, nil
 }
@@ -238,6 +254,12 @@ func (p *workerPool) Start(ctx context.Context) error {
 	p.autoscaler.SetDesired(uint32(p.autoscaler.minWorkers))
 	for i := uint16(0); i < p.autoscaler.minWorkers; i++ {
 		p.spawnWorker(ctx)
+	}
+
+	for _, l := range p.lanes {
+		for range l.workers {
+			p.spawnLaneWorker(ctx, l)
+		}
 	}
 
 	p.wg.Go(func() {
@@ -281,6 +303,18 @@ func (p *workerPool) spawnWorker(ctx context.Context) {
 	})
 }
 
+// lane workers live as long as the pool, they aren't in activeWorkers, which the autoscaler scales
+func (p *workerPool) spawnLaneWorker(ctx context.Context, l *lane) {
+	id := uint16(p.lastWorkerID.Add(1))
+
+	w := NewWorker(id, p.executor, l.tasks, p.results, &p.responsePool, &p.workerTaskPool, &p.resultPool, p)
+	w.lane = l
+
+	p.wg.Go(func() {
+		_ = w.Start(ctx)
+	})
+}
+
 // despawnWorker sends a poison pill (nil) to the task buffer, causing one
 // idle worker to exit its loop and terminate
 func (p *workerPool) despawnWorker() {
@@ -301,14 +335,20 @@ func (p *workerPool) Submit(ctx context.Context, req *core.Request, callbackName
 		return err
 	}
 
-	p.autoscaler.OnTaskArrival()
+	// a lane's requests wait for its workers, the rest for the shared ones
+	tasks := p.workerTaskBuffer
+	if l := p.lane(req); l != nil {
+		tasks = l.tasks
+	} else {
+		p.autoscaler.OnTaskArrival()
+	}
 
 	task = p.workerTaskPool.Get().(*workTask)
 	task.req = req
 	task.callbackName = callbackName
 	task.taskHandle = handle
 
-	if !utils.CancelOrSend(ctx, p.workerTaskBuffer, task) {
+	if !utils.CancelOrSend(ctx, tasks, task) {
 		task.req = nil
 		task.taskHandle = nil
 		p.workerTaskPool.Put(task)
@@ -320,6 +360,13 @@ func (p *workerPool) Submit(ctx context.Context, req *core.Request, callbackName
 		p.signals.EmitRequestScheduled(ctx, req)
 	}
 	return nil
+}
+
+func (p *workerPool) lane(req *core.Request) *lane {
+	if req == nil {
+		return nil
+	}
+	return p.lanes[req.Downloader_]
 }
 
 func (p *workerPool) Results() <-chan engine.IResult {

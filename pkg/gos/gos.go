@@ -117,12 +117,21 @@ func New[OUT any](configs ...*Config) (*App[OUT], error) {
 		return nil, err
 	}
 
+	// downloaders with a concurrency limit get a lane of workers
+	lanes := make(map[string]int)
+	for name, rt := range router.Named() {
+		if limiter, ok := rt.(downloader.IConcurrencyLimiter); ok {
+			lanes[name] = limiter.MaxConcurrency()
+		}
+	}
+
 	// create our worker pool
 	pool, err := worker.NewPool(&worker.Config{
 		Executor:   exec,
 		Logger:     l,
 		Signals:    appSignals,
 		Autoscaler: config.Autoscaler,
+		Lanes:      &worker.LanesConfig{Workers: lanes},
 	})
 
 	if err != nil {

@@ -11,6 +11,13 @@ import (
 // Factory creates a downloader from its DSN, e.g. azuretls://?profile=firefox
 type Factory func(dsn *url.URL) (http.RoundTripper, error)
 
+// IConcurrencyLimiter is implemented by a named downloader that runs at most MaxConcurrency requests
+// at once, e.g. a browser with that many pages. Its requests get that many workers of their own,
+// so they don't hold the workers other requests need while they wait.
+type IConcurrencyLimiter interface {
+	MaxConcurrency() int
+}
+
 var (
 	mu        sync.RWMutex
 	factories = make(map[string]Factory)
