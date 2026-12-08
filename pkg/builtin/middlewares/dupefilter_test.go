@@ -163,4 +163,10 @@ func TestFingerprintRouting(t *testing.T) {
 		with("GOSHints", map[string]string{"a": "1", "b": "2", "c": "3"}),
 		with("GOSHints", map[string]string{"c": "3", "b": "2", "a": "1"}),
 	)
+
+	// another jar is another session
+	jar := with("GOSCookieJarKey", "account1")
+	assert.NotEqual(t, plain, jar)
+	assert.NotEqual(t, jar, with("GOSCookieJarKey", "account2"))
+	assert.Equal(t, plain, with("GOSCookieJarKey", ""))
 }

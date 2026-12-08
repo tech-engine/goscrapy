@@ -132,6 +132,12 @@ func generateRequestFingerprint(r *http.Request) ([32]byte, error) {
 		}
 	}
 
+	// another jar is another session, so maybe another page
+	if jar, _ := core.ExtractCtxValue(r.Context(), "GOSCookieJarKey").(string); jar != "" {
+		h.Write([]byte{0})
+		h.Write([]byte(jar))
+	}
+
 	var finalHash [32]byte
 	copy(finalHash[:], h.Sum(nil))
 
