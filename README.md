@@ -323,6 +323,19 @@ A method needs its spider, so build its spec in `New`, e.g. `spider.listPage = b
 
 `req.Proxy` works per request. Without a `CookieJar` each render gets a browser context of its own, so cookies don't carry over. Requests with the same `CookieJar` and proxy share a session instead, a context whose cookies and storage last between renders, so a login done in the browser carries over. The browser's cookies also come back as `Set-Cookie`, so with `middlewares.MultiCookieJar` plain requests in that jar send them too.
 
+A request renders with its method and body, e.g. the POST a search form sends:
+
+```go
+req := s.Request(ctx).Url("https://example.com/search").
+    Method("POST").
+    SetHeader("Content-Type", "application/x-www-form-urlencoded").
+    Body("q=go+scraping")
+
+s.Parse(browser.Render(req), s.parse)
+```
+
+`Content-Type` only goes on the page's request, not the ones the page makes. `Origin` is the site's own unless set, as its own form would send it. Chrome refuses CONNECT, TRACE and TRACK.
+
 | DSN | |
 |---|---|
 | `cdp://local` | Launches a local browser. Takes `headless=false`, `exec_path=/path/to/chrome` and `sandbox=false`, which Chrome needs as root, e.g. in Docker |
