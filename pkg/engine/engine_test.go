@@ -361,3 +361,79 @@ func (r *engineTestResult) CallbackName() string           { return r.callbackNa
 func (r *engineTestResult) TaskHandle() core.TaskHandle    { return nil }
 func (r *engineTestResult) Error() error                   { return nil }
 func (r *engineTestResult) Release()                       {}
+
+// laneTestScheduler gives plain requests from NextRequest and slow ones from its lane
+type laneTestScheduler struct {
+	*engineTestScheduler
+	plain, slow chan *core.Request
+}
+
+func (s *laneTestScheduler) NextRequest(ctx context.Context) (*core.Request, string, core.TaskHandle, error) {
+	return s.pull(ctx, s.plain)
+}
+
+func (s *laneTestScheduler) Lanes() []string { return []string{"slow"} }
+
+func (s *laneTestScheduler) NextRequestFor(ctx context.Context, lane string) (*core.Request, string, core.TaskHandle, error) {
+	return s.pull(ctx, s.slow)
+}
+
+func (s *laneTestScheduler) pull(ctx context.Context, reqs chan *core.Request) (*core.Request, string, core.TaskHandle, error) {
+	select {
+	case req := <-reqs:
+		return req, "cb", nil, nil
+	case <-ctx.Done():
+		return nil, "", nil, ctx.Err()
+	}
+}
+
+// laneTestWorkerPool holds slow requests in Submit, as a full lane does
+type laneTestWorkerPool struct {
+	*engineTestWorkerPool
+	plain, slow atomic.Int32
+}
+
+func (wp *laneTestWorkerPool) Submit(ctx context.Context, req *core.Request, cbName string, handle core.TaskHandle) error {
+	if req.Downloader_ == "slow" {
+		wp.slow.Add(1)
+		<-ctx.Done()
+		return ctx.Err()
+	}
+	wp.plain.Add(1)
+	return nil
+}
+
+func TestEngine_LanesPulledApart(t *testing.T) {
+	s := &laneTestScheduler{
+		engineTestScheduler: newEngineTestScheduler(),
+		plain:               make(chan *core.Request, 3),
+		slow:                make(chan *core.Request, 2),
+	}
+	wp := &laneTestWorkerPool{engineTestWorkerPool: newEngineTestWorkerPool()}
+
+	eng, err := New(&Config[any]{
+		Scheduler:       s,
+		WorkerPool:      wp,
+		PipelineManager: &engineTestPipelineManager{},
+	})
+	require.NoError(t, err)
+
+	ctx, cancel := context.WithCancel(t.Context())
+	done := make(chan error, 1)
+	go func() { done <- eng.Start(ctx) }()
+
+	// a slow request holds up its lane's pulls only
+	for range 2 {
+		s.slow <- (&core.Request{}).Downloader("slow")
+	}
+	for range 3 {
+		s.plain <- &core.Request{}
+	}
+	assert.Eventually(t, func() bool {
+		return wp.plain.Load() == 3 && wp.slow.Load() == 1
+	}, time.Second, 10*time.Millisecond)
+
+	cancel()
+	require.NoError(t, <-done)
+	assert.Equal(t, int32(1), wp.slow.Load())
+}

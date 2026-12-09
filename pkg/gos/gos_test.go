@@ -165,29 +165,41 @@ func TestAppWaitIdleSchedules(t *testing.T) {
 	assert.Len(t, pipeline.items, 2, "Wait(true) must not exit when Idle schedules more")
 }
 
-// sharedQueue stands in for a queue shared by processes, e.g. Redis
+// sharedQueue stands in for a queue shared by processes, e.g. Redis, its tasks by lane
 type sharedQueue struct {
 	mu       sync.Mutex
-	tasks    []scheduler.QueuedTask
+	tasks    map[string][]scheduler.QueuedTask
 	inflight int64
 }
 
 func (q *sharedQueue) Pending(context.Context) (int64, error) {
 	q.mu.Lock()
 	defer q.mu.Unlock()
-	return int64(len(q.tasks)) + q.inflight, nil
+	n := q.inflight
+	for _, tasks := range q.tasks {
+		n += int64(len(tasks))
+	}
+	return n, nil
 }
 
-// queueView is one process's view of a sharedQueue, it only pushes when pull is false
+// queueView is one process's view of a sharedQueue's lane, it only pushes when pull is false
 type queueView struct {
 	*sharedQueue
 	pull bool
+	lane string
+}
+
+func (v *queueView) Lane(name string) scheduler.ITaskQueue {
+	return &queueView{sharedQueue: v.sharedQueue, pull: v.pull, lane: name}
 }
 
 func (v *queueView) Push(_ context.Context, task scheduler.QueuedTask) error {
 	v.mu.Lock()
 	defer v.mu.Unlock()
-	v.tasks = append(v.tasks, task)
+	if v.tasks == nil {
+		v.tasks = make(map[string][]scheduler.QueuedTask)
+	}
+	v.tasks[v.lane] = append(v.tasks[v.lane], task)
 	return nil
 }
 
@@ -195,9 +207,9 @@ func (v *queueView) Pull(ctx context.Context) (scheduler.QueuedTask, core.TaskHa
 	for {
 		if v.pull {
 			v.mu.Lock()
-			if len(v.tasks) > 0 {
-				task := v.tasks[0]
-				v.tasks = v.tasks[1:]
+			if tasks := v.tasks[v.lane]; len(tasks) > 0 {
+				task := tasks[0]
+				v.tasks[v.lane] = tasks[1:]
 				v.inflight++
 				v.mu.Unlock()
 				return task, task, nil
@@ -224,7 +236,7 @@ func (v *queueView) Nack(_ context.Context, handle core.TaskHandle) error {
 	v.mu.Lock()
 	defer v.mu.Unlock()
 	v.inflight--
-	v.tasks = append(v.tasks, handle.(scheduler.QueuedTask))
+	v.tasks[v.lane] = append(v.tasks[v.lane], handle.(scheduler.QueuedTask))
 	return nil
 }
 
@@ -329,6 +341,76 @@ func TestAppSharedQueueCallback(t *testing.T) {
 	assert.Empty(t, seeded.items)
 	require.Len(t, worked.items, 1, "the worker runs a callback it never scheduled")
 	assert.Equal(t, "rick", worked.items[0].Name)
+}
+
+// laneItemSpider seeds requests for the slow downloader and plain ones
+type laneItemSpider struct {
+	itemSpider
+	errors atomic.Int32
+}
+
+func (s *laneItemSpider) Open(ctx context.Context) {
+	if !s.seed {
+		return
+	}
+	for range 2 {
+		s.Parse(s.Request(ctx).Url(s.url).Downloader("slow"), s.ParseItem)
+		s.Parse(s.Request(ctx).Url(s.url), s.ParseItem)
+	}
+}
+
+func (s *laneItemSpider) Error(ctx context.Context, err error) { s.errors.Add(1) }
+
+func TestAppSharedQueueLanes(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		fmt.Fprint(w, "rick")
+	}))
+	t.Cleanup(srv.Close)
+
+	queue := &sharedQueue{}
+	newApp := func(seed bool, downloaders map[string]http.RoundTripper) (*App[*testutils.DummyRecord], *collectPipeline, *laneItemSpider) {
+		app, err := New[*testutils.DummyRecord](&Config{
+			Logger:      logger.NewNoopLogger(),
+			TaskQueue:   &queueView{sharedQueue: queue, pull: true},
+			Downloaders: downloaders,
+		})
+		require.NoError(t, err)
+
+		pipeline := &collectPipeline{}
+		app.WithPipelines(pipeline)
+		spider := &laneItemSpider{itemSpider: itemSpider{testSpider: testSpider{ICoreSpider: app, url: srv.URL}, seed: seed}}
+		app.RegisterSpider(spider)
+		return app, pipeline, spider
+	}
+
+	// the seeder has no slow downloader, so it leaves those requests to the other
+	slow := &slowDownloader{release: make(chan struct{})}
+	close(slow.release)
+	seeder, seeded, seederSpider := newApp(true, nil)
+	other, rendered, _ := newApp(false, map[string]http.RoundTripper{"slow": slow})
+
+	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
+	defer cancel()
+
+	go seeder.Start(ctx)
+	require.Eventually(t, func() bool {
+		seeded.mu.Lock()
+		defer seeded.mu.Unlock()
+		n, _ := queue.Pending(ctx)
+		return len(seeded.items) == 2 && n == 2
+	}, 5*time.Second, 10*time.Millisecond)
+	go other.Start(ctx)
+
+	seederErr := make(chan error, 1)
+	go func() { seederErr <- seeder.Wait(true) }()
+	require.NoError(t, other.Wait(true))
+	require.NoError(t, <-seederErr)
+
+	assert.Zero(t, seederSpider.errors.Load(), "a process doesn't pull requests of a downloader it doesn't have")
+	require.Len(t, rendered.items, 2)
+	for _, item := range rendered.items {
+		assert.Equal(t, "slow", item.Name)
+	}
 }
 
 // slowDownloader holds its requests until release is closed, two at a time

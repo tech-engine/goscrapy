@@ -110,22 +110,29 @@ func New[OUT any](configs ...*Config) (*App[OUT], error) {
 	// create our engine signals
 	appSignals := signal.New[OUT]()
 
+	// named downloaders get a queue, those with a concurrency limit a lane of workers too
+	var names []string
+	lanes := make(map[string]int)
+	for name, rt := range router.Named() {
+		names = append(names, name)
+		if limiter, ok := rt.(downloader.IConcurrencyLimiter); ok {
+			lanes[name] = limiter.MaxConcurrency()
+		}
+	}
+
 	// create our scheduler
 	sched, err := scheduler.New(&scheduler.Config{
 		Logger:    l.WithName("Scheduler"),
 		TaskQueue: config.TaskQueue,
+		Lanes:     &scheduler.LanesConfig{Downloaders: names},
 	})
 	if err != nil {
 		return nil, err
 	}
 
-	// downloaders with a concurrency limit get a lane of workers
-	lanes := make(map[string]int)
-	for name, rt := range router.Named() {
-		if limiter, ok := rt.(downloader.IConcurrencyLimiter); ok {
-			lanes[name] = limiter.MaxConcurrency()
-		}
-	}
+	// a shared queue knows the work left in every process
+	counter, _ := config.TaskQueue.(engine.ITaskCounter)
+	_, laneQueue := config.TaskQueue.(scheduler.ILaneQueue)
 
 	// create our worker pool
 	pool, err := worker.NewPool(&worker.Config{
@@ -133,7 +140,7 @@ func New[OUT any](configs ...*Config) (*App[OUT], error) {
 		Logger:     l,
 		Signals:    appSignals,
 		Autoscaler: config.Autoscaler,
-		Lanes:      &worker.LanesConfig{Workers: lanes},
+		Lanes:      &worker.LanesConfig{Workers: lanes, Unbuffered: counter != nil && laneQueue},
 	})
 
 	if err != nil {
@@ -145,9 +152,6 @@ func New[OUT any](configs ...*Config) (*App[OUT], error) {
 	pmCfg.Logger = l.WithName("PipelineManager")
 	pmCfg.Signals = appSignals
 	pm := pipelinemanager.New(pmCfg)
-
-	// a shared queue knows the work left in every process
-	counter, _ := config.TaskQueue.(engine.ITaskCounter)
 
 	// create our engine
 	engCfg := &engine.Config[OUT]{

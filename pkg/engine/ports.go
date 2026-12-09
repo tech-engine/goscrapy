@@ -52,6 +52,15 @@ type IScheduler interface {
 	Nack(handle TaskHandle) error
 }
 
+// ILaneScheduler is implemented by a scheduler with a queue per lane, a downloader's requests. The
+// engine pulls each lane on its own, so one waiting for its workers doesn't hold up the others.
+type ILaneScheduler interface {
+	IScheduler
+	// the lanes NextRequestFor pulls, the other requests come from NextRequest
+	Lanes() []string
+	NextRequestFor(ctx context.Context, lane string) (*core.Request, string, TaskHandle, error)
+}
+
 // ITaskCounter is implemented by task queues shared across processes, e.g. Redis,
 // so the engine is idle only once every process is done.
 type ITaskCounter interface {

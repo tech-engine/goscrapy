@@ -274,3 +274,45 @@ func TestPool_Metrics(t *testing.T) {
 	assert.Equal(t, uint64(5), snap.TasksSubmitted)
 	assert.Equal(t, uint64(2), snap.TasksDropped)
 }
+
+func TestPool_UnbufferedLane(t *testing.T) {
+	executor := &laneTestExecutor{release: make(chan struct{})}
+	wp, err := NewPool(&Config{
+		Executor:   executor,
+		Autoscaler: &AutoscalerConfig{MinWorkers: 1, MaxWorkers: 1},
+		Lanes:      &LanesConfig{Workers: map[string]int{"slow": 1}, Unbuffered: true},
+	})
+	require.NoError(t, err)
+
+	ctx, cancel := context.WithCancel(t.Context())
+	done := make(chan error, 1)
+	go func() { done <- wp.Start(ctx) }()
+
+	// the first takes the lane's worker, the next waits for it in Submit
+	require.NoError(t, wp.Submit(t.Context(), (&core.Request{}).Downloader("slow"), "cb", nil))
+	submitted := make(chan error, 1)
+	go func() {
+		submitted <- wp.Submit(t.Context(), (&core.Request{}).Downloader("slow"), "cb", nil)
+	}()
+
+	select {
+	case <-submitted:
+		t.Fatal("submitted without a free worker")
+	case <-time.After(100 * time.Millisecond):
+	}
+	assert.Equal(t, LaneSnapshot{Workers: 1, Busy: 1}, wp.(*workerPool).Lanes()[0].Snapshot())
+
+	close(executor.release)
+	require.NoError(t, <-submitted)
+	for range 2 {
+		select {
+		case res := <-wp.Results():
+			wp.ReleaseResult(res)
+		case <-time.After(2 * time.Second):
+			t.Fatal("slow requests didn't finish")
+		}
+	}
+
+	cancel()
+	require.NoError(t, <-done)
+}

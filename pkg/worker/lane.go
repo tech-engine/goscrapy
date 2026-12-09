@@ -10,6 +10,9 @@ import (
 type LanesConfig struct {
 	// downloader name to the workers of its lane, its requests run on those only
 	Workers map[string]int
+	// a lane takes a request only for a free worker, set when they come from a queue shared across
+	// processes, one waiting here could outlast its visibility timeout
+	Unbuffered bool
 }
 
 // LaneSnapshot is returned by a lane's collector, named Lane/<downloader>

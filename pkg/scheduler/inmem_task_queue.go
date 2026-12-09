@@ -16,6 +16,10 @@ func newInMemoryTaskQueue(size uint64) ITaskQueue {
 	}
 }
 
+func (q *inMemTaskQueue) Lane(string) ITaskQueue {
+	return newInMemoryTaskQueue(uint64(cap(q.tasks)))
+}
+
 func (q *inMemTaskQueue) Push(ctx context.Context, task QueuedTask) error {
 	select {
 	case q.tasks <- task:
