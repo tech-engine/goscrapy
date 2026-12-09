@@ -104,8 +104,10 @@ type fakePage struct {
 	calls  []string
 	shots  int
 	closed bool
-	// the Cookie header of the last navigation
+	// the Cookie header, method and body of the last navigation
 	cookie string
+	method string
+	body   []byte
 }
 
 func (p *fakePage) call(ctx context.Context, call string) error {
@@ -116,10 +118,12 @@ func (p *fakePage) call(ctx context.Context, call string) error {
 	return nil
 }
 
-func (p *fakePage) Navigate(ctx context.Context, u string, header http.Header) (*Document, error) {
+func (p *fakePage) Navigate(ctx context.Context, method, u string, header http.Header, body []byte) (*Document, error) {
 	// a redirect
 	p.url = strings.Replace(u, "/start", "/final", 1)
 	p.cookie = header.Get("Cookie")
+	p.method = method
+	p.body = body
 	if err := p.call(ctx, "navigate "+u+" "+header.Get("User-Agent")); err != nil {
 		return nil, err
 	}
@@ -329,15 +333,49 @@ func TestUnsupported(t *testing.T) {
 	defer p.Close()
 
 	for name, req := range map[string]*core.Request{
-		"method": Render(newRequest().Method("POST")),
-		"step":   newRequest().Hint(specHint, `{"v":1,"steps":[{"do":"hover","sel":"a"}]}`),
-		"block":  Steps().Block("script").Render(newRequest()),
+		"step":  newRequest().Hint(specHint, `{"v":1,"steps":[{"do":"hover","sel":"a"}]}`),
+		"block": Steps().Block("script").Render(newRequest()),
 	} {
 		_, err := send(t.Context(), p, req)
 		assert.ErrorIs(t, err, ErrUnsupported, name)
 		assert.True(t, core.IsPermanent(err), name)
 	}
 	assert.Empty(t, d.backends)
+}
+
+func TestMethods(t *testing.T) {
+	// the first navigation fails, so the retry has to send the body again
+	var failed atomic.Bool
+	d := &fakeDriver{hook: func(ctx context.Context, call string) error {
+		if strings.HasPrefix(call, "navigate") && !failed.Swap(true) {
+			return errors.New("connection reset")
+		}
+		return nil
+	}}
+	p := New(d, nil)
+	defer p.Close()
+
+	rt := middlewares.Retry(middlewares.RetryOpts{MaxRetries: 1, BaseDelay: time.Millisecond})(p)
+	adapter, err := httpnative.NewAdapter(&httpnative.Config{Client: &http.Client{Transport: rt}})
+	require.NoError(t, err)
+	exec, err := executor.New(&executor.Config{Adapter: adapter})
+	require.NoError(t, err)
+
+	req := Render(newRequest().Context(t.Context()).Method("POST").Body("q=go"))
+	require.NoError(t, exec.Execute(req, worker.NewResponse()))
+
+	require.Len(t, d.pages, 2)
+	for _, page := range d.pages {
+		assert.Equal(t, http.MethodPost, page.method)
+		assert.Equal(t, "q=go", string(page.body))
+	}
+	assert.Equal(t, Stats{Rendered: 1, Failed: 1}, p.Snapshot())
+
+	// a GET has no body
+	_, err = send(t.Context(), p, Render(newRequest()))
+	require.NoError(t, err)
+	assert.Equal(t, http.MethodGet, d.pages[2].method)
+	assert.Nil(t, d.pages[2].body)
 }
 
 func TestOpenNotKept(t *testing.T) {

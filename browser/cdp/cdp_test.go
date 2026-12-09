@@ -86,6 +86,15 @@ func TestMissingBrowser(t *testing.T) {
 	assert.True(t, core.IsPermanent(err), "%v", err)
 }
 
+func TestForbiddenMethods(t *testing.T) {
+	// refused before the page is used
+	for _, method := range []string{"CONNECT", "TRACE", "track"} {
+		_, err := (&page{}).Navigate(t.Context(), method, "http://example.com", nil, nil)
+		assert.ErrorIs(t, err, browser.ErrUnsupported, method)
+		assert.True(t, core.IsPermanent(err), method)
+	}
+}
+
 func TestDSN(t *testing.T) {
 	p, err := browser.Open("cdp+wss://production-sfo.browserless.io?token=abc&max_pages=2")
 	require.NoError(t, err)

@@ -12,6 +12,7 @@ import (
 	"errors"
 	"fmt"
 	"html"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"slices"
@@ -257,6 +258,55 @@ func Run(t *testing.T, dsn string) {
 		s.expect(t, resp, "#cookie", "session=abc")
 	})
 
+	t.Run("Methods", func(t *testing.T) {
+		t.Parallel()
+		for _, c := range []struct {
+			name, method, path, ctype, body string
+			// the method /echo got
+			want string
+		}{
+			{"Post", http.MethodPost, "/echo", "application/x-www-form-urlencoded", "q=go+scraping", http.MethodPost},
+			{"Put", http.MethodPut, "/echo", "application/json", `{"q":"go"}`, http.MethodPut},
+			{"Delete", http.MethodDelete, "/echo", "", "", http.MethodDelete},
+			// a 303 makes it a GET
+			{"SeeOther", http.MethodPost, "/see-other", "application/x-www-form-urlencoded", "q=go", http.MethodGet},
+			// a 307 keeps the method, the body and the headers
+			{"TemporaryRedirect", http.MethodPost, "/temporary", "application/json", `{"q":"go"}`, http.MethodPost},
+		} {
+			t.Run(c.name, func(t *testing.T) {
+				t.Parallel()
+				req := s.request(c.path).Method(c.method).Body(c.body)
+				if c.ctype != "" {
+					req.SetHeader("Content-Type", c.ctype)
+				}
+
+				resp := worker.NewResponse()
+				err := s.exec.Execute(browser.Render(req.Context(t.Context())), resp)
+				if errors.Is(err, browser.ErrUnsupported) && core.IsPermanent(err) {
+					t.Skipf("the driver can't send %s: %v", c.method, err)
+				}
+				if err != nil {
+					t.Fatalf("render %s %s: %v", c.method, c.path, err)
+				}
+
+				if resp.Request().URL.Path != "/echo" {
+					t.Errorf("got %s, want /echo", resp.Request().URL.Path)
+				}
+				s.expect(t, resp, "#method", c.want)
+				s.expect(t, resp, "#script", "ran")
+
+				ctype, body, origin := c.ctype, c.body, s.srv.URL
+				if c.want == http.MethodGet {
+					ctype, body, origin = "", "", ""
+				}
+				s.expect(t, resp, "#type", ctype)
+				s.expect(t, resp, "#body", body)
+				// a form on the site would send it
+				s.expect(t, resp, "#origin", origin)
+			})
+		}
+	})
+
 	t.Run("Isolation", func(t *testing.T) {
 		t.Parallel()
 		s.render(t, browser.Steps(), s.request("/cookie"))
@@ -321,6 +371,12 @@ func Run(t *testing.T, dsn string) {
 		if s.proxied.Load() == 0 {
 			t.Errorf("the page didn't load through the proxy")
 		}
+
+		// the body is sent again with the credentials
+		req = (&core.Request{}).Url("http://fixture.test/echo").Proxy("http://" + proxyAuth + "@" + host).Method(http.MethodPost).Body("q=go")
+		resp, _ = s.render(t, browser.Steps(), req)
+		s.expect(t, resp, "#method", http.MethodPost)
+		s.expect(t, resp, "#body", "q=go")
 	})
 }
 
@@ -420,6 +476,15 @@ func (s *suite) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		fmt.Fprint(w, `<svg xmlns="http://www.w3.org/2000/svg" width="1" height="1"/>`)
 	case "/redirect":
 		http.Redirect(w, r, "/script", http.StatusFound)
+	case "/see-other":
+		http.Redirect(w, r, "/echo", http.StatusSeeOther)
+	case "/temporary":
+		http.Redirect(w, r, "/echo", http.StatusTemporaryRedirect)
+	case "/echo":
+		body, _ := io.ReadAll(r.Body)
+		writePage(w, http.StatusOK, fmt.Sprintf(`<p id="method">%s</p><p id="type">%s</p><p id="origin">%s</p><p id="body">%s</p><p id="script"></p>
+<script>document.getElementById("script").textContent = "ran"</script>`,
+			html.EscapeString(r.Method), html.EscapeString(r.Header.Get("Content-Type")), html.EscapeString(r.Header.Get("Origin")), html.EscapeString(string(body))))
 	case "/missing":
 		writePage(w, http.StatusNotFound, `<p class="status">not found</p>`)
 	case "/slow":

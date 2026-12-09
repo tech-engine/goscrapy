@@ -55,6 +55,9 @@ var resourceTypes = map[string]network.ResourceType{
 	"stylesheet": network.ResourceTypeStylesheet,
 }
 
+// Chrome fails these whatever their case, as fetch does
+var forbiddenMethods = []string{"CONNECT", "TRACE", "TRACK"}
+
 type driver struct {
 	// a remote browser's address, empty for a local one
 	addr string
@@ -271,6 +274,20 @@ type page struct {
 	pending  map[network.RequestID]*captured
 	captured []*captured
 	answered map[fetch.RequestID]struct{}
+	nav      *nav
+}
+
+// nav is a navigation with a method other than GET or a body. Chrome navigates with a GET,
+// so its request is rewritten once paused.
+type nav struct {
+	method string
+	body   []byte
+	// they only go on the navigation's requests
+	ctype  string
+	origin string
+	// the navigation's last request, a redirect of it comes with its id as RedirectedRequestID
+	id  fetch.RequestID
+	url string
 }
 
 func (p *page) setup(ctx context.Context, t *chromedp.Target) error {
@@ -288,13 +305,20 @@ func (p *page) setup(ctx context.Context, t *chromedp.Target) error {
 		// the proxy's challenge is only answered with every request paused
 		params.HandleAuthRequests = new(true)
 	} else {
-		for _, rt := range p.block {
-			params.Patterns = append(params.Patterns, &fetch.RequestPattern{ResourceType: rt})
-		}
+		params.Patterns = p.patterns()
 	}
 
 	_, err := cdproto.Call(ctx, t, fetch.Enable, params)
 	return err
+}
+
+// patterns pause the blocked types and more
+func (p *page) patterns(more ...network.ResourceType) []*fetch.RequestPattern {
+	var patterns []*fetch.RequestPattern
+	for _, rt := range slices.Concat(p.block, more) {
+		patterns = append(patterns, &fetch.RequestPattern{ResourceType: rt})
+	}
+	return patterns
 }
 
 // onEvent runs on the tab's reader, so commands go to another goroutine
@@ -363,7 +387,63 @@ func (p *page) paused(ev *fetch.EventRequestPaused) {
 		})
 		return
 	}
-	cdproto.Call(p.ctx, p.target, fetch.ContinueRequest, fetch.ContinueRequestParams{RequestID: ev.RequestID})
+
+	params := fetch.ContinueRequestParams{RequestID: ev.RequestID}
+	if ev.ResourceType == network.ResourceTypeDocument {
+		p.rewrite(ev, &params)
+	}
+	cdproto.Call(p.ctx, p.target, fetch.ContinueRequest, params)
+}
+
+// rewrite sends the navigation's method and body with its request, and its headers with each
+// redirect that keeps the method, Chrome only keeps the body
+func (p *page) rewrite(ev *fetch.EventRequestPaused, params *fetch.ContinueRequestParams) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+
+	n := p.nav
+	switch {
+	case n == nil:
+		return
+	case n.id == "":
+		// the navigation's request, the page loaded nothing before it
+		params.Method = n.method
+		params.PostData = n.body
+		if n.origin == "" && n.method != http.MethodGet && n.method != http.MethodHead {
+			n.origin = origin(ev.Request.URL)
+		}
+	case ev.RedirectedRequestID != n.id || ev.Request.Method != n.method:
+		// not its redirect, or one that made it a GET
+		return
+	case n.origin != "" && origin(ev.Request.URL) != origin(n.url):
+		// as Chrome does after a redirect to another origin
+		n.origin = "null"
+	}
+	n.id, n.url = ev.RequestID, ev.Request.URL
+
+	for key, v := range ev.Request.Headers {
+		if s, ok := v.(string); ok {
+			params.Headers = append(params.Headers, &fetch.HeaderEntry{Name: key, Value: s})
+		}
+	}
+
+	if n.ctype != "" {
+		params.Headers = append(params.Headers, &fetch.HeaderEntry{Name: "Content-Type", Value: n.ctype})
+	}
+
+	if n.origin != "" {
+		params.Headers = append(params.Headers, &fetch.HeaderEntry{Name: "Origin", Value: n.origin})
+	}
+}
+
+// origin is u's scheme and host, as Origin has them
+func origin(u string) string {
+	pu, err := url.Parse(u)
+	if err != nil {
+		return ""
+	}
+
+	return pu.Scheme + "://" + pu.Host
 }
 
 func (p *page) auth(ev *fetch.EventAuthRequired) {
@@ -373,7 +453,10 @@ func (p *page) auth(ev *fetch.EventAuthRequired) {
 	p.answered[ev.RequestID] = struct{}{}
 	p.mu.Unlock()
 
-	resp := &fetch.AuthChallengeResponse{Response: fetch.AuthChallengeResponseResponseCancelAuth}
+	resp := &fetch.AuthChallengeResponse{
+		Response: fetch.AuthChallengeResponseResponseCancelAuth,
+	}
+
 	if !again && p.user != nil && ev.AuthChallenge.Source == fetch.AuthChallengeSourceProxy {
 		pass, _ := p.user.Password()
 		resp = &fetch.AuthChallengeResponse{
@@ -410,7 +493,19 @@ func call[P, R any](c cdproto.Command[P, R], params P) chromedp.Action[chromedp.
 	})
 }
 
-func (p *page) Navigate(ctx context.Context, u string, header http.Header) (*browser.Document, error) {
+func (p *page) Navigate(ctx context.Context, method, u string, header http.Header, body []byte) (*browser.Document, error) {
+	var n *nav
+	if method != http.MethodGet || len(body) > 0 {
+		if slices.ContainsFunc(forbiddenMethods, func(m string) bool { return strings.EqualFold(m, method) }) {
+			return nil, core.Permanent(fmt.Errorf("%w method %s", browser.ErrUnsupported, method))
+		}
+		n = &nav{method: method, body: body, ctype: header.Get("Content-Type"), origin: header.Get("Origin")}
+	}
+
+	p.mu.Lock()
+	p.nav = n
+	p.mu.Unlock()
+
 	var setup []chromedp.Action[chromedp.Void]
 
 	// the override also changes navigator.userAgent
@@ -437,12 +532,22 @@ func (p *page) Navigate(ctx context.Context, u string, header http.Header) (*bro
 		// the browser sets these itself
 		case "User-Agent", "Cookie", "Host", "Content-Length", "Connection", "Accept-Encoding":
 			continue
+		// rewrite puts them on the navigation's requests
+		case "Content-Type", "Origin":
+			if n != nil {
+				continue
+			}
 		}
 		extra[key] = strings.Join(values, ", ")
 	}
 
 	if len(extra) > 0 {
 		setup = append(setup, call(network.SetExtraHTTPHeaders, network.SetExtraHTTPHeadersParams{Headers: extra}))
+	}
+
+	// with proxy credentials every request is paused already
+	if n != nil && p.user == nil {
+		setup = append(setup, call(fetch.Enable, fetch.EnableParams{Patterns: p.patterns(network.ResourceTypeDocument)}))
 	}
 
 	if _, err := run(ctx, p, chromedp.Steps(setup...)); err != nil {
