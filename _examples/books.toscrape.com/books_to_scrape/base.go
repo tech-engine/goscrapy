@@ -13,7 +13,7 @@ type Spider struct {
 
 // New initializes the spider with minimal setup (no TUI, no stats collection).
 func New(ctx context.Context) (*Spider, error) {
-	app, err := gos.New[*Record]()
+	app, err := gos.New[*Record](&gos.Config{DupeStore: DUPESTORE})
 	if err != nil {
 		return nil, err
 	}
