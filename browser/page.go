@@ -131,7 +131,7 @@ func (p *Page) URL() (string, error) {
 
 // Navigate loads u, the response then has its status and headers
 func (p *Page) Navigate(u string) error {
-	doc, err := p.driver.Navigate(p.ctx, u, nil)
+	doc, err := p.driver.Navigate(p.ctx, http.MethodGet, u, nil, nil)
 	if err != nil {
 		return err
 	}

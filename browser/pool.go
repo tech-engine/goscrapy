@@ -201,12 +201,14 @@ func parseDSN(dsn *url.URL) (*Options, *url.URL, error) {
 
 func (p *Pool) RoundTrip(req *http.Request) (*http.Response, error) {
 	// RoundTrip must close the body, even on errors
+	var body []byte
 	if req.Body != nil {
+		b, err := io.ReadAll(req.Body)
 		req.Body.Close()
-	}
-
-	if req.Method != http.MethodGet {
-		return nil, core.Permanent(fmt.Errorf("%w method %s", ErrUnsupported, req.Method))
+		if err != nil {
+			return nil, fmt.Errorf("browser: failed to read body: %w", err)
+		}
+		body = b
 	}
 
 	s, err := specFrom(req.Context())
@@ -233,7 +235,7 @@ func (p *Pool) RoundTrip(req *http.Request) (*http.Response, error) {
 	ctx, cancel := context.WithTimeout(req.Context(), cmp.Or(s.Timeout, p.opts.PageTimeout))
 	defer cancel()
 
-	resp, err := p.render(ctx, req, s, block)
+	resp, err := p.render(ctx, req, body, s, block)
 	if err != nil {
 		p.failed.Add(1)
 		return nil, err
@@ -243,7 +245,7 @@ func (p *Pool) RoundTrip(req *http.Request) (*http.Response, error) {
 	return resp, nil
 }
 
-func (p *Pool) render(ctx context.Context, req *http.Request, s spec, block []string) (*http.Response, error) {
+func (p *Pool) render(ctx context.Context, req *http.Request, body []byte, s spec, block []string) (*http.Response, error) {
 	opts := PageOptions{Block: block}
 	opts.Proxy, _ = core.ExtractCtxValue(req.Context(), "GOSProxy").(string)
 	opts.Hints, _ = core.ExtractCtxValue(req.Context(), "GOSHints").(map[string]string)
@@ -276,7 +278,8 @@ func (p *Pool) render(ctx context.Context, req *http.Request, s spec, block []st
 	}
 	defer pd.Close()
 
-	doc, err := pd.Navigate(ctx, req.URL.String(), req.Header)
+	// an empty method is a GET, as with net/http
+	doc, err := pd.Navigate(ctx, cmp.Or(req.Method, http.MethodGet), req.URL.String(), req.Header, body)
 	if err != nil {
 		return nil, fmt.Errorf("browser: navigate: %w", err)
 	}

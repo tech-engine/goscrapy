@@ -41,8 +41,9 @@ type PageOptions struct {
 
 // PageDriver drives a page, the pool turns the steps into its calls, one at a time
 type PageDriver interface {
-	// Navigate loads url with the headers and waits for its load event
-	Navigate(ctx context.Context, url string, header http.Header) (*Document, error)
+	// Navigate loads url with the method, headers and body, and waits for its load event.
+	// A method it can't send fails with ErrUnsupported, wrapped with core.Permanent.
+	Navigate(ctx context.Context, method, url string, header http.Header, body []byte) (*Document, error)
 	// WaitVisible waits until sel is visible
 	WaitVisible(ctx context.Context, sel string) error
 	// WaitReady waits until sel is in the DOM
