@@ -8,6 +8,10 @@ GoScrapy follows [semver](https://semver.org). While we are on v0.x, a minor rel
 
 From v1.0.0 onwards, everything exported outside `internal/` stays backward compatible until v2. The `_examples`, log messages and the TUI layout aren't covered by this.
 
+## v1.5.0 (2026-12-09)
+
+- The TUI uses version 2 of Bubble Tea and Lip Gloss, and the MongoDB pipeline version 2 of the MongoDB driver. Their v1 modules are deprecated, projects no longer pull them in. The TUI looks the same.
+
 ## v1.4.0 (2026-12-09)
 
 ### New
