@@ -185,43 +185,21 @@ func (e *Engine[OUT]) Start(ctx context.Context) error {
 
 	// pull work from scheduler and submit to worker pool
 	g.Go(func() error {
-		for {
-			select {
-			case <-gCtx.Done(): // we immediately stop pulling new tasks
-				return nil
-			default:
-				req, cbName, handle, err := e.scheduler.NextRequest(gCtx)
-
-				if err != nil {
-					// suppress warning if we are shutting down
-					if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
-						continue
-					}
-					e.logger.Warnf("failed to pull task: %v", err)
-					continue
-				}
-
-				if req == nil {
-					e.logger.Warn("got nil request from scheduler, retrying...")
-					continue
-				}
-
-				// a shared queue counts it until here, maybe scheduled by another process
-				if e.taskCounter != nil {
-					e.activeCount.Add(1)
-				}
-
-				if err := e.workerPool.Submit(gCtx, req, cbName, handle); err != nil {
-					if !errors.Is(err, context.Canceled) && !errors.Is(err, context.DeadlineExceeded) {
-						e.logger.Errorf("failed to submit task: %v", err)
-					}
-					// counted in Schedule or when pulled
-					e.activeCount.Add(-1)
-					e.scheduler.Nack(handle)
-				}
-			}
-		}
+		e.pull(gCtx, e.scheduler.NextRequest)
+		return nil
 	})
+
+	// each lane on its own, so one waiting for its workers doesn't hold up the others
+	if ls, ok := e.scheduler.(ILaneScheduler); ok {
+		for _, lane := range ls.Lanes() {
+			g.Go(func() error {
+				e.pull(gCtx, func(ctx context.Context) (*core.Request, string, TaskHandle, error) {
+					return ls.NextRequestFor(ctx, lane)
+				})
+				return nil
+			})
+		}
+	}
 
 	err := g.Wait()
 
@@ -241,6 +219,46 @@ func (e *Engine[OUT]) Start(ctx context.Context) error {
 	// m.pipelineManager.Stop()
 
 	return err
+}
+
+// pull submits the requests next returns to the worker pool, until ctx is done
+func (e *Engine[OUT]) pull(ctx context.Context, next func(context.Context) (*core.Request, string, TaskHandle, error)) {
+	for {
+		select {
+		case <-ctx.Done(): // we immediately stop pulling new tasks
+			return
+		default:
+			req, cbName, handle, err := next(ctx)
+
+			if err != nil {
+				// suppress warning if we are shutting down
+				if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
+					continue
+				}
+				e.logger.Warnf("failed to pull task: %v", err)
+				continue
+			}
+
+			if req == nil {
+				e.logger.Warn("got nil request from scheduler, retrying...")
+				continue
+			}
+
+			// a shared queue counts it until here, maybe scheduled by another process
+			if e.taskCounter != nil {
+				e.activeCount.Add(1)
+			}
+
+			if err := e.workerPool.Submit(ctx, req, cbName, handle); err != nil {
+				if !errors.Is(err, context.Canceled) && !errors.Is(err, context.DeadlineExceeded) {
+					e.logger.Errorf("failed to submit task: %v", err)
+				}
+				// counted in Schedule or when pulled
+				e.activeCount.Add(-1)
+				e.scheduler.Nack(handle)
+			}
+		}
+	}
 }
 
 func (e *Engine[OUT]) handleResult(ctx context.Context, res IResult) {

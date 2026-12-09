@@ -9,4 +9,5 @@ var (
 	ErrTaskQueueClosed      = errors.New("task queue closed")
 	ErrTaskQueueFull        = errors.New("task queue full")
 	ErrFailedGetTask        = errors.New("failed to get task")
+	ErrUnknownLane          = errors.New("unknown lane")
 )

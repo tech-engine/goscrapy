@@ -234,6 +234,10 @@ func NewPool(config *Config) (engine.IWorkerPool, error) {
 	}
 
 	if config.Lanes != nil {
+		size := queueSize
+		if config.Lanes.Unbuffered {
+			size = 0
+		}
 		for name, workers := range config.Lanes.Workers {
 			if workers <= 0 {
 				continue
@@ -242,7 +246,7 @@ func NewPool(config *Config) (engine.IWorkerPool, error) {
 				p.lanes = make(map[string]*lane)
 			}
 			name = strings.ToLower(name)
-			p.lanes[name] = &lane{name: name, workers: workers, tasks: make(chan *workTask, queueSize)}
+			p.lanes[name] = &lane{name: name, workers: workers, tasks: make(chan *workTask, size)}
 		}
 	}
 
