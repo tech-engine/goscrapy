@@ -70,8 +70,11 @@ const GOS_LOG_LEVEL = "INFO"
 var MIDDLEWARES = []middlewaremanager.Middleware{
 	middlewares.Retry(),
 	middlewares.MultiCookieJar,
-	middlewares.DupeFilter(),
 }
+
+// Drops duplicate requests when they're scheduled, nil keeps them.
+// Fetch a page again with req.DontFilter().
+var DUPESTORE = engine.NewDupeStore(0)
 
 var export2CSV = csv.New[*Record](csv.Options{
 	Filename: "itstimeitsnowornever.csv",

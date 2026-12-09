@@ -75,8 +75,11 @@ const DOWNLOADER_STEALTH = "azuretls://?profile=firefox"
 var MIDDLEWARES = []middlewaremanager.Middleware{
 	middlewares.Retry(),
 	// middlewares.MultiCookieJar, // disable when using azureTLS as azureTLS handles cookie management
-	middlewares.DupeFilter(),
 }
+
+// Drops duplicate requests when they're scheduled, nil keeps them.
+// Fetch a page again with req.DontFilter().
+var DUPESTORE = engine.NewDupeStore(0)
 
 var export2CSV = csv.New[*Record](csv.Options{
 	Filename: "itstimeitsnowornever.csv",
