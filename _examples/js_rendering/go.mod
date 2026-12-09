@@ -4,8 +4,8 @@ go 1.26.0
 
 require (
 	github.com/tech-engine/goscrapy v1.3.0
-	github.com/tech-engine/goscrapy/browser v0.4.0
-	github.com/tech-engine/goscrapy/browser/cdp v0.3.1
+	github.com/tech-engine/goscrapy/browser v0.5.0
+	github.com/tech-engine/goscrapy/browser/cdp v0.4.0
 )
 
 require (
@@ -19,8 +19,8 @@ require (
 	github.com/charmbracelet/x/ansi v0.11.7 // indirect
 	github.com/charmbracelet/x/cellbuf v0.0.15 // indirect
 	github.com/charmbracelet/x/term v0.2.2 // indirect
-	github.com/chromedp/cdproto v0.161.3 // indirect
-	github.com/chromedp/chromedp v0.24.6 // indirect
+	github.com/chromedp/cdproto v0.161.4 // indirect
+	github.com/chromedp/chromedp v0.24.8 // indirect
 	github.com/clipperhouse/displaywidth v0.11.0 // indirect
 	github.com/clipperhouse/uax29/v2 v2.7.0 // indirect
 	github.com/erikgeiser/coninput v0.0.0-20211004153227-1c3628e74d0f // indirect
