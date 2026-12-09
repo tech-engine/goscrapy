@@ -8,8 +8,8 @@ import (
 	"strings"
 	"time"
 
-	tea "github.com/charmbracelet/bubbletea"
-	"github.com/charmbracelet/lipgloss"
+	tea "charm.land/bubbletea/v2"
+	"charm.land/lipgloss/v2"
 	"github.com/tech-engine/goscrapy/pkg/builtin/middlewares"
 	"github.com/tech-engine/goscrapy/pkg/core"
 	"github.com/tech-engine/goscrapy/pkg/telemetry/stats"
@@ -67,7 +67,7 @@ func (m model) Init() tea.Cmd {
 
 func (m model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	switch msg := msg.(type) {
-	case tea.KeyMsg:
+	case tea.KeyPressMsg:
 		if msg.String() == "q" || msg.String() == "ctrl+c" {
 			return m, tea.Quit
 		}
@@ -92,7 +92,13 @@ func (m model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	return m, nil
 }
 
-func (m model) View() string {
+func (m model) View() tea.View {
+	v := tea.NewView(m.render())
+	v.AltScreen = true
+	return v
+}
+
+func (m model) render() string {
 	if m.width == 0 {
 		return "Initialising..."
 	}
@@ -108,7 +114,8 @@ func (m model) View() string {
 		fmt.Sprintf("%s %.2f req/s", metricLabelStyle.Render("Speed:    "), m.currentRPS),
 		fmt.Sprintf("%s %s", metricLabelStyle.Render("Latency:  "), currHttp.AvgLatency.Truncate(time.Millisecond)),
 	}
-	statsBox := boxStyle.Width(m.width/2 - 4).Render(lipgloss.JoinVertical(lipgloss.Left, statsRows...))
+	// widths and heights include the border
+	statsBox := boxStyle.Width(m.width/2 - 2).Render(lipgloss.JoinVertical(lipgloss.Left, statsRows...))
 
 	// status code breakdown
 	statusRows := []string{metricLabelStyle.Render("Status Codes:")}
@@ -121,7 +128,7 @@ func (m model) View() string {
 		}
 		statusRows = append(statusRows, fmt.Sprintf("  %d: %s", code, style.Render(fmt.Sprint(count))))
 	}
-	statusBox := boxStyle.Width(m.width/2 - 4).MaxHeight(8).Render(lipgloss.JoinVertical(lipgloss.Left, statusRows...))
+	statusBox := boxStyle.Width(m.width/2 - 2).MaxHeight(8).Render(lipgloss.JoinVertical(lipgloss.Left, statusRows...))
 
 	panels := lipgloss.JoinHorizontal(lipgloss.Top, statsBox, statusBox)
 
@@ -136,7 +143,7 @@ func (m model) View() string {
 			metricValueStyle.Render(fmt.Sprintf("%d/%d busy, %d queued", lane.Busy, lane.Workers, lane.Queued))))
 	}
 	if len(laneRows) > 1 {
-		lanesBox := boxStyle.Padding(0, 1).Width(m.width - 5).Render(lipgloss.JoinVertical(lipgloss.Left, laneRows...))
+		lanesBox := boxStyle.Padding(0, 1).Width(m.width - 3).Render(lipgloss.JoinVertical(lipgloss.Left, laneRows...))
 		panels = lipgloss.JoinVertical(lipgloss.Left, panels, lanesBox)
 	}
 
@@ -184,7 +191,7 @@ func (m model) View() string {
 		logContent.WriteString("\n")
 	}
 
-	logView := logStyle.Width(m.width - 4).Height(maxLogs).Render(logContent.String())
+	logView := logStyle.Width(m.width - 2).Height(maxLogs + 2).Render(logContent.String())
 
 	// assemble final view
 	totalView := lipgloss.JoinVertical(
@@ -220,10 +227,7 @@ type IDashboard interface {
 func New(logger core.ILogger) IDashboard {
 	lb := NewLogBuffer(500)
 
-	program := tea.NewProgram(
-		newModel(lb),
-		tea.WithAltScreen(),
-	)
+	program := tea.NewProgram(newModel(lb))
 
 	return &dashboard{
 		program:   program,

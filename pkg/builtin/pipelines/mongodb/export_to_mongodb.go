@@ -6,10 +6,9 @@ import (
 
 	"github.com/tech-engine/goscrapy/pkg/core"
 	"github.com/tech-engine/goscrapy/pkg/engine"
-	"go.mongodb.org/mongo-driver/bson"
-	"go.mongodb.org/mongo-driver/bson/primitive"
-	"go.mongodb.org/mongo-driver/mongo"
-	"go.mongodb.org/mongo-driver/mongo/options"
+	"go.mongodb.org/mongo-driver/v2/bson"
+	"go.mongodb.org/mongo-driver/v2/mongo"
+	"go.mongodb.org/mongo-driver/v2/mongo/options"
 )
 
 type export2MongoDB[OUT any] struct {
@@ -35,7 +34,7 @@ func (p *export2MongoDB[OUT]) Open(ctx context.Context) error {
 	serverAPI := options.ServerAPI(options.ServerAPIVersion1)
 	opts := options.Client().ApplyURI(p.url).SetServerAPIOptions(serverAPI)
 
-	client, err := mongo.Connect(ctx, opts)
+	client, err := mongo.Connect(opts)
 
 	if err != nil {
 		return fmt.Errorf("Export2MONGODB: error connecting to DB %w", err)
@@ -59,7 +58,7 @@ func (p *export2MongoDB[OUT]) Close() {
 
 func (p *export2MongoDB[OUT]) ProcessItem(item engine.IPipelineItem, original core.IOutput[OUT]) error {
 
-	doc := primitive.D{}
+	doc := bson.D{}
 	recordFlat := original.RecordFlat()
 
 	for i, key := range original.RecordKeys() {
@@ -67,7 +66,7 @@ func (p *export2MongoDB[OUT]) ProcessItem(item engine.IPipelineItem, original co
 		if key == "-" {
 			continue
 		}
-		doc = append(doc, primitive.E{Key: key, Value: recordFlat[i]})
+		doc = append(doc, bson.E{Key: key, Value: recordFlat[i]})
 	}
 
 	_, err := p.collection.InsertMany(p.ctx, []any{doc})
