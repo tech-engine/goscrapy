@@ -28,7 +28,7 @@ func TestRedisTaskQueue_Functional(t *testing.T) {
 	ctx := context.Background()
 
 	// Clean up any old test data
-	queue.client.Del(ctx, queue.queueKey, queue.activeKey, queue.dataKey)
+	queue.client.Del(ctx, queue.queueKey, queue.activeKey, queue.dataKey, queue.key+":lanes", queue.key+":lane:browser", queue.key+":active:browser")
 
 	t.Run("Push and Pull", func(t *testing.T) {
 		task := &scheduler.QueuedTask{
@@ -84,6 +84,42 @@ func TestRedisTaskQueue_Functional(t *testing.T) {
 
 		// MUST ACK to clean up
 		queue.Ack(ctx, handleAgain)
+	})
+
+	t.Run("Lanes", func(t *testing.T) {
+		lane := queue.Lane("browser")
+		task := &scheduler.QueuedTask{
+			Request:      &core.Request{Method_: "GET"},
+			CallbackName: "parse",
+		}
+		task.Request.Url("http://example.com")
+
+		err := lane.Push(ctx, *task)
+		assert.NoError(t, err)
+
+		// Pending counts the lane's task, the main queue doesn't hand it out
+		pending, err := queue.Pending(ctx)
+		assert.NoError(t, err)
+		assert.Equal(t, int64(1), pending)
+
+		pullCtx, cancel := context.WithTimeout(ctx, time.Second)
+		defer cancel()
+		_, _, err = queue.Pull(pullCtx)
+		assert.ErrorIs(t, err, context.DeadlineExceeded)
+
+		pulledTask, handle, err := lane.Pull(ctx)
+		assert.NoError(t, err)
+		assert.Equal(t, "GET", pulledTask.Request.Method_)
+
+		// Still pending while active
+		pending, _ = queue.Pending(ctx)
+		assert.Equal(t, int64(1), pending)
+
+		err = lane.Ack(ctx, handle)
+		assert.NoError(t, err)
+
+		pending, _ = queue.Pending(ctx)
+		assert.Equal(t, int64(0), pending)
 	})
 
 	t.Run("Reaper Orphan Recovery", func(t *testing.T) {

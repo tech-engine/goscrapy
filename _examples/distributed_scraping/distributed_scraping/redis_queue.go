@@ -45,19 +45,36 @@ const (
 		end
 		return #expiredTasks
 	`
+
+	// pending script
+	// count queued and active tasks of the main queue and of every lane in the set
+	// lane keys are built here, so it needs a single redis node, as NewRedisTaskQueue uses
+	pendingScript = `
+		local n = redis.call("LLEN", KEYS[1]) + redis.call("ZCARD", KEYS[2])
+		for _, lane in ipairs(redis.call("SMEMBERS", KEYS[3])) do
+			n = n + redis.call("LLEN", ARGV[1] .. lane) + redis.call("ZCARD", ARGV[2] .. lane)
+		end
+		return n
+	`
 )
 
 var (
-	pullRedisScript   = redis.NewScript(pullScript)
-	reaperRedisScript = redis.NewScript(reaperScript)
+	pullRedisScript    = redis.NewScript(pullScript)
+	reaperRedisScript  = redis.NewScript(reaperScript)
+	pendingRedisScript = redis.NewScript(pendingScript)
 )
+
+var _ scheduler.ILaneQueue = (*redisTaskQueue)(nil)
 
 type redisTaskQueue struct {
 	client            *redis.Client
+	key               string
+	lane              string
 	queueKey          string
 	activeKey         string
 	dataKey           string
 	visibilityTimeout time.Duration
+	reaperInterval    time.Duration
 	ctx               context.Context
 	cancel            context.CancelFunc
 }
@@ -95,10 +112,12 @@ func NewRedisTaskQueue(opts RedisOptions) scheduler.ITaskQueue {
 
 	q := &redisTaskQueue{
 		client:            rdb,
+		key:               opts.Key,
 		queueKey:          opts.Key,
 		activeKey:         opts.Key + ":active",
 		dataKey:           opts.Key + ":data",
 		visibilityTimeout: opts.VisibilityTimeout,
+		reaperInterval:    opts.ReaperInterval,
 		ctx:               ctx,
 		cancel:            cancel,
 	}
@@ -106,6 +125,26 @@ func NewRedisTaskQueue(opts RedisOptions) scheduler.ITaskQueue {
 	go q.startReaper(opts.ReaperInterval)
 
 	return q
+}
+
+// Lane gives a downloader's requests a queue of their own, they share the task data
+func (q *redisTaskQueue) Lane(name string) scheduler.ITaskQueue {
+	lane := &redisTaskQueue{
+		client:            q.client,
+		key:               q.key,
+		lane:              name,
+		queueKey:          q.key + ":lane:" + name,
+		activeKey:         q.key + ":active:" + name,
+		dataKey:           q.dataKey,
+		visibilityTimeout: q.visibilityTimeout,
+		reaperInterval:    q.reaperInterval,
+		ctx:               q.ctx,
+		cancel:            q.cancel,
+	}
+
+	go lane.startReaper(lane.reaperInterval)
+
+	return lane
 }
 
 // stop allows graceful shutdown of the reaper process
@@ -131,6 +170,10 @@ func (q *redisTaskQueue) Push(ctx context.Context, task scheduler.QueuedTask) er
 	}
 
 	pipe := q.client.Pipeline()
+	if q.lane != "" {
+		// before the push, so Pending never misses the lane's task
+		pipe.SAdd(ctx, q.key+":lanes", q.lane)
+	}
 	pipe.HSet(ctx, q.dataKey, taskID, data)
 	pipe.LPush(ctx, q.queueKey, taskID)
 	_, err = pipe.Exec(ctx)
@@ -216,15 +259,10 @@ func (q *redisTaskQueue) Nack(ctx context.Context, handle engine.TaskHandle) err
 	return err
 }
 
-// Pending lets every process know when the crawl is done, it counts queued and active tasks in one transaction
+// Pending lets every process know when the crawl is done, it counts queued and active tasks of every lane in one script
 func (q *redisTaskQueue) Pending(ctx context.Context) (int64, error) {
-	pipe := q.client.TxPipeline()
-	queued := pipe.LLen(ctx, q.queueKey)
-	active := pipe.ZCard(ctx, q.activeKey)
-	if _, err := pipe.Exec(ctx); err != nil {
-		return 0, err
-	}
-	return queued.Val() + active.Val(), nil
+	keys := []string{q.key, q.key + ":active", q.key + ":lanes"}
+	return pendingRedisScript.Run(ctx, q.client, keys, q.key+":lane:", q.key+":active:").Int64()
 }
 
 // background goroutine to recover orphaned tasks
