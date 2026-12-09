@@ -8,6 +8,14 @@ GoScrapy follows [semver](https://semver.org). While we are on v0.x, a minor rel
 
 From v1.0.0 onwards, everything exported outside `internal/` stays backward compatible until v2. The `_examples`, log messages and the TUI layout aren't covered by this.
 
+## v1.4.0 (2026-12-09)
+
+### New
+
+- Each named downloader's requests get a queue of their own, a lane, pulled on its own. All requests came through one pull loop, so once a lane of workers had 1000 requests waiting, e.g. browser renders, the rest waited behind them.
+- A task queue shared across processes can implement `scheduler.ILaneQueue`, whose `Lane(name)` returns the queue of a downloader's requests. A process then only pulls the lanes of the downloaders it has, so one without a browser leaves the renders to one with it, they no longer fail with `unknown downloader`. A lane of workers takes a request only once a worker is free, so renders no longer wait in a process past the queue's visibility timeout and run twice. `Pending` has to count every lane in one read. The Redis queue in `_examples/distributed_scraping` implements it. A shared queue without lanes is shared by all of them as before, with a warning.
+- When you build them yourself, `scheduler.Config.Lanes` sets the lanes, the scheduler implements `engine.ILaneScheduler`, and `worker.LanesConfig.Unbuffered` makes a lane take a request only for a free worker.
+
 ## v1.3.0 (2026-12-08)
 
 ### New
