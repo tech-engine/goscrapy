@@ -2,7 +2,7 @@ module books_to_scrape
 
 go 1.26.0
 
-require github.com/tech-engine/goscrapy v1.5.0
+require github.com/tech-engine/goscrapy v1.6.0
 
 require (
 	charm.land/bubbletea/v2 v2.3.0 // indirect
@@ -29,9 +29,9 @@ require (
 	github.com/tidwall/match v1.2.0 // indirect
 	github.com/tidwall/pretty v1.3.1 // indirect
 	github.com/xo/terminfo v1.0.0 // indirect
-	golang.org/x/crypto v0.60.0 // indirect
-	golang.org/x/net v0.64.0 // indirect
+	golang.org/x/crypto v0.61.0 // indirect
+	golang.org/x/net v0.65.0 // indirect
 	golang.org/x/sync v0.25.0 // indirect
-	golang.org/x/sys v0.50.0 // indirect
-	golang.org/x/text v0.44.0 // indirect
+	golang.org/x/sys v0.51.0 // indirect
+	golang.org/x/text v0.45.0 // indirect
 )
