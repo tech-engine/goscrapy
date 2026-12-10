@@ -5,13 +5,26 @@
 </p>
 
 <p align="center">
-  <a href="LICENSE"><img src="https://img.shields.io/badge/License-BSL-blue.svg" alt="License: BSL"></a>
+  <a href="https://pkg.go.dev/github.com/tech-engine/goscrapy"><img src="https://pkg.go.dev/badge/github.com/tech-engine/goscrapy.svg" alt="Go Reference"></a>
+  <a href="https://github.com/tech-engine/goscrapy/actions/workflows/tests.yml"><img src="https://github.com/tech-engine/goscrapy/actions/workflows/tests.yml/badge.svg?branch=main" alt="Tests"></a>
+  <a href="https://goreportcard.com/report/github.com/tech-engine/goscrapy"><img src="https://goreportcard.com/badge/github.com/tech-engine/goscrapy" alt="Go Report Card"></a>
+  <a href="https://github.com/tech-engine/goscrapy/tags"><img src="https://img.shields.io/github/v/tag/tech-engine/goscrapy?filter=v*&sort=semver&label=version" alt="Version"></a>
   <a href="https://go.dev/"><img src="https://img.shields.io/badge/Go-%3E%3D1.26-00ADD8.svg?logo=go" alt="Go Version"></a>
+  <a href="LICENSE"><img src="https://img.shields.io/badge/License-BSL-blue.svg" alt="License: BSL"></a>
   <a href="https://discord.gg/FPvxETjYPH"><img src="https://img.shields.io/badge/Discord-Join%20Us-5865F2?logo=discord&logoColor=white" alt="Discord"></a>
-  <a href="https://goreportcard.com/badge/github.com/tech-engine/goscrapy"><img src="https://goreportcard.com/badge/github.com/tech-engine/goscrapy" alt="Go Report Card"></a>
 </p>
 
-**GoScrapy** is a high-performance web scraping framework for Go, designed with the familiar architecture of Python's Scrapy. It provides a robust, developer-centric experience for building sophisticated data extraction systems, purposefully crafted for those making the leap from Python to the Go ecosystem.
+<p align="center">
+  <a href="https://goscrapy.com"><b>Docs</b></a> ·
+  <a href="#getting-started"><b>Getting Started</b></a> ·
+  <a href="./_examples"><b>Examples</b></a> ·
+  <a href="CHANGELOG.md"><b>Changelog</b></a> ·
+  <a href="https://discord.gg/FPvxETjYPH"><b>Discord</b></a>
+</p>
+
+**GoScrapy** is a web scraping framework for Go, designed with the familiar architecture of Python's Scrapy. You write spiders that parse pages and yield items, GoScrapy schedules the requests, runs them concurrently, retries the ones that fail, drops duplicates and exports your items to CSV, JSON, MongoDB, Google Sheets or Firebase. Pages that build their content with JavaScript are rendered in Chrome, and a crawl can be shared across processes.
+
+GoScrapy v1 is stable, everything exported stays backward compatible until v2.
 
 ## Why GoScrapy?
 
@@ -61,29 +74,149 @@ Instead of manually orchestrating retries, cookie isolation, or database handoff
 
 ## Features
 
-- 🚀 **Blazing Fast** — Built on Go's concurrency model for high-throughput parallel scraping
-- 🐍 **Scrapy-inspired** — Familiar architecture for anyone coming from Python's Scrapy
-- 🛠️ **CLI Scaffolding** — Generate project structure instantly with `goscrapy startproject`
-- 📡 **Signal-Driven** — Decoupled, event-driven architecture using a central signal bus
-- 🧠 **Auto-Discovery** — Automatic detection of spider lifecycle methods (Open, Close, Idle)
-- 🔁 **Smart Retry** — Automatic retries with exponential back-off on failures
-- 🍪 **Cookie Management** — Maintains separate cookie sessions per scraping target
-- 🔍 **CSS & XPath Selectors** — Flexible HTML parsing with chainable selectors
-- 📦 **Built-in Pipelines** — Export to CSV, JSON, MongoDB, Google Sheets, and Firebase out of the box
-- 🧩 **Built-in Middleware** — Plug in robust middlewares like advanced Dupefilters and downloaders like Azure TLS
-- 🌐 **Browser Rendering** — Render JavaScript pages in Chrome, locally or on a hosted browser
-- 🎛️ **Telemetry & TUI** — Real-time terminal dashboard and global metrics monitoring
-- 🔌 **Extensible** — Every layer (Scheduler, WorkerPool, Engine) is swappable and extensible
+- 🚀 **Blazing Fast** - Built on Go's concurrency model, with a worker pool that scales with the load
+- 🐍 **Scrapy-inspired** - Spiders, middlewares and pipelines, familiar to anyone coming from Python's Scrapy
+- 🛠️ **CLI Scaffolding** - Generate project structure instantly with `goscrapy startproject`
+- 🔍 **CSS & XPath Selectors** - Flexible HTML parsing with chainable selectors
+- 🧬 **Declarative Mapping** - Fill your structs from CSS, XPath and JSON paths with struct tags
+- 🌐 **Browser Rendering** - Render JavaScript pages in Chrome, locally or on a hosted browser
+- 🥷 **TLS Fingerprints** - Send requests as Chrome, Firefox, Safari or Edge with the AzureTLS downloader
+- 🔁 **Smart Retry** - Automatic retries with exponential back-off on failures
+- 🧹 **Duplicate Filtering** - Requests already seen are dropped before they take a worker
+- 🍪 **Cookie Management** - A cookie jar per session, e.g. one per account
+- 🗄️ **Distributed** - Share a crawl across processes with a task queue, e.g. on Redis
+- 📦 **Built-in Pipelines** - Export to CSV, JSON, MongoDB, Google Sheets, and Firebase out of the box
+- 📡 **Signal-Driven** - Typed hooks for engine, spider, request and item events
+- 🧠 **Auto-Discovery** - Automatic detection of spider lifecycle methods (Open, Close, Idle)
+- 🎛️ **Telemetry & TUI** - Real-time terminal dashboard and global metrics monitoring
+- 🔌 **Extensible** - Every layer (Scheduler, WorkerPool, Engine) is swappable and extensible
+
+## Getting Started
+
+> [!IMPORTANT]
+> GoScrapy requires **Go 1.26** or higher.
+
+Install the CLI, it installs both `goscrapy` and the shorter `gos` alias:
+
+```sh
+go install github.com/tech-engine/goscrapy/cmd/...@latest
+```
+
+Then create a project in an empty directory:
+
+```sh
+goscrapy startproject books_to_scrape
+```
+
+`startproject` initializes the Go module, generates the project and offers to resolve dependencies (`go mod tidy`):
+
+```sh
+🚀 GoScrapy generating project files. Please wait!
+
+📦 Initializing Go module: books_to_scrape...
+✔️  books_to_scrape\base.go
+✔️  books_to_scrape\constants.go
+✔️  books_to_scrape\errors.go
+✔️  books_to_scrape\job.go
+✔️  main.go
+✔️  books_to_scrape\record.go
+✔️  books_to_scrape\settings.go
+✔️  books_to_scrape\spider.go
+
+📦 Do you want to resolve dependencies now (go mod tidy)? [Y/n]: Y
+📦 Resolving dependencies...
+
+✨ Congrats, books_to_scrape created successfully.
+```
+
+The generated files show what you can set up, with examples, so they work as documentation too. Keep what you need and remove the rest before you build it.
+
+- `spider.go` - your requests and the callbacks that parse them
+- `record.go` - the item your spider yields
+- `settings.go` - middlewares, pipelines, the dupe store and engine settings, in one place
+- `base.go` - wires them up with `gos.New`, generated but yours to change
+
+### Your First Crawl
+
+Replace `spider.go` with this spider. It follows every book on the site, page after page:
+
+```go
+package books_to_scrape
+
+import (
+	"context"
+
+	"github.com/tech-engine/goscrapy/pkg/builtin/gosm"
+	"github.com/tech-engine/goscrapy/pkg/core"
+)
+
+type Listing struct {
+	Books []string `gos_css:"article.product_pod h3 a@href"`
+	Next  string   `gos_css:"li.next a@href"`
+}
+
+func (s *Spider) Open(ctx context.Context) {
+	s.Parse(s.Request(ctx).Url("https://books.toscrape.com"), s.parse)
+}
+
+func (s *Spider) parse(ctx context.Context, resp core.IResponseReader) {
+	var page Listing
+	_ = gosm.Map(resp, &page)
+
+	for _, href := range page.Books {
+		s.follow(ctx, resp, href, s.parseBook)
+	}
+	if page.Next != "" {
+		s.follow(ctx, resp, page.Next, s.parse)
+	}
+}
+
+func (s *Spider) parseBook(ctx context.Context, resp core.IResponseReader) {
+	var book Record
+	_ = gosm.Map(resp, &book)
+	s.Yield(&book)
+}
+
+// links are relative to the page they're on
+func (s *Spider) follow(ctx context.Context, resp core.IResponseReader, href string, cb core.ResponseCallback) {
+	if u, err := resp.Request().URL.Parse(href); err == nil {
+		s.Parse(s.Request(ctx).Url(u), cb)
+	}
+}
+```
+
+And tell `Record` in `record.go` where its fields are on a book's page:
+
+```go
+type Record struct {
+	J     *Job   `json:"-" csv:"-"`
+	Title string `json:"title" csv:"title" gos_css:".product_main h1"`
+	Price string `json:"price" csv:"price" gos_css:".price_color"`
+}
+```
+
+Remove the imports nothing uses yet, `json` and `pm` in `settings.go` and `gos` in `main.go`. Gosm is a new dependency, so tidy before you run it:
+
+```sh
+go mod tidy
+go run .
+```
+
+All 1000 books end up in the CSV with their prices. See the [docs](https://goscrapy.com) for everything else.
+
 ## Examples
 
 For practical examples and real-world use cases, check the [_examples](./_examples) directory:
 
-- [Google Maps Scraper](./_examples/google_maps_scraper) — Complete scraper for businesses on Google Maps.
-- [Google Finance Scraper](./_examples/google_finance) — A real-world example of extracting real-time market quotes, company profiles, and historical charts from Google Finance.
-- [Books to Scrape](./_examples/books.toscrape.com) — Standard scraping example for a book catalog.
-- [TUI Stats Integration](./_examples/with_tui_stats) — Example showing how to use the built-in TUI for real-time monitoring.
-- [Fingerprint Spoofing](./_examples/fingerprint_spoofing) — advanced usage for bypassing bot detection.
-- [JS Rendering](./_examples/js_rendering) — Scrapes pages that build their content with JavaScript, rendered in a browser.
+- [Google Maps Scraper](./_examples/google_maps_scraper) - Complete scraper for businesses on Google Maps.
+- [Google Finance Scraper](./_examples/google_finance) - A real-world example of extracting real-time market quotes, company profiles, and historical charts from Google Finance.
+- [Books to Scrape](./_examples/books.toscrape.com) - Standard scraping example for a book catalog.
+- [JSON API](./_examples/scrapejsp) - Scrapes a JSON API instead of HTML pages.
+- [JS Rendering](./_examples/js_rendering) - Scrapes pages that build their content with JavaScript, rendered in a browser.
+- [Fingerprint Spoofing](./_examples/fingerprint_spoofing) - Sends requests with a browser's TLS fingerprint through the AzureTLS downloader.
+- [Distributed Scraping](./_examples/distributed_scraping) - Shares a crawl across processes with a task queue on Redis.
+- [Signals](./_examples/use_signals) - Hooks into engine, spider, request and item events.
+- [TUI Stats Integration](./_examples/with_tui_stats) - Example showing how to use the built-in TUI for real-time monitoring.
 
 ## Architecture
 
@@ -189,7 +322,7 @@ type Record struct {
     Title    string   `gos:"0.1.title" json:"title" csv:"title"` 
     
     // Extract from HTML using CSS or XPath
-    Price    float64  `gos_css:".price_color" json:"price" csv:"price"`
+    Price    string   `gos_css:".price_color" json:"price" csv:"price"`
     InStock  bool     `gos_xpath:"//p[@class='instock availability']" json:"in_stock" csv:"in_stock"`
     
     // Extract attributes using @attr syntax
@@ -230,7 +363,7 @@ import _ "github.com/tech-engine/goscrapy/browser/cdp"
 const DOWNLOADER_BROWSER = "cdp://local"
 ```
 
-Then declare once what a page needs, and render requests with it:
+and add `"DOWNLOADER_BROWSER": DOWNLOADER_BROWSER` to the settings map in `init`. Then declare once what a page needs, and render requests with it:
 
 ```go
 var quotesPage = browser.Steps().
@@ -257,92 +390,9 @@ func (s *Spider) parse(ctx context.Context, resp core.IResponseReader) {
 
 Steps run in order: `WaitFor`, `WaitReady`, `WaitIdle`, `Sleep`, `Click`, `ClickIfVisible`, `Type`, `Press`, `ScrollDown`, `Eval`, `Screenshot` and `Run`. `Capture`, `Block` and `Timeout` cover the whole render. A spec is a value, so it's safe to share and extend, e.g. `quotesPage.Click("#more")`.
 
-When a page needs some logic, `Run` drives it from Go:
+When a page needs some logic, `Run` drives it from Go, and a script that's a spider method can `Yield` and `Parse` as it goes, while the page is still open. Requests with the same `CookieJar` and proxy share a browser session, so a login done in the browser carries over, and a request renders with its method and body, e.g. a POST. The browser can be a local one, one started with `--remote-debugging-port` or a hosted one, and renders run on workers of their own, so other requests don't wait behind them.
 
-```go
-// clicks "load more" until it's gone, then counts the items
-func loadAll(ctx context.Context, p *browser.Page) error {
-    for {
-        more, err := p.Visible(".load-more")
-        if err != nil {
-            return err
-        }
-        if !more {
-            break
-        }
-        if err := p.Click(".load-more"); err != nil {
-            return err
-        }
-        if err := p.WaitIdle(); err != nil {
-            return err
-        }
-    }
-
-    var n int
-    if err := p.Eval("document.querySelectorAll('.item').length", &n); err != nil {
-        return err
-    }
-    p.Set("items", n) // r.Values["items"]
-    return nil
-}
-
-var listPage = browser.Steps().WaitFor(".item").Run(loadAll)
-```
-
-`Run` takes a named func or a method, not a closure, as the spec carries its name. Its errors are retried unless wrapped with `core.Permanent`.
-
-A script that's a spider method can `Yield` and `Parse` as it goes, while the page is still open. `p.Snapshot()` returns the page as it is now as a response, so selectors and Gosm work on it:
-
-```go
-// clicks through results that change in place, yielding each page as it shows
-func (s *Spider) allPages(ctx context.Context, p *browser.Page) error {
-    for {
-        snap, err := p.Snapshot()
-        if err != nil {
-            return err
-        }
-        for _, title := range snap.Css(".result .title").Text() {
-            s.Yield(&Record{Title: title})
-        }
-
-        next, err := p.Visible(".next")
-        if err != nil || !next {
-            return err
-        }
-        if err := p.Click(".next"); err != nil {
-            return err
-        }
-        if err := p.WaitIdle(); err != nil {
-            return err
-        }
-    }
-}
-```
-
-A method needs its spider, so build its spec in `New`, e.g. `spider.listPage = browser.Steps().WaitFor(".result").Run(spider.allPages)`. Items it yielded aren't taken back when the render fails, so a retry yields them again.
-
-`req.Proxy` works per request. Without a `CookieJar` each render gets a browser context of its own, so cookies don't carry over. Requests with the same `CookieJar` and proxy share a session instead, a context whose cookies and storage last between renders, so a login done in the browser carries over. The browser's cookies also come back as `Set-Cookie`, so with `middlewares.MultiCookieJar` plain requests in that jar send them too.
-
-A request renders with its method and body, e.g. the POST a search form sends:
-
-```go
-req := s.Request(ctx).Url("https://example.com/search").
-    Method("POST").
-    SetHeader("Content-Type", "application/x-www-form-urlencoded").
-    Body("q=go+scraping")
-
-s.Parse(browser.Render(req), s.parse)
-```
-
-`Content-Type` only goes on the page's request, not the ones the page makes. `Origin` is the site's own unless set, as its own form would send it. Chrome refuses CONNECT, TRACE and TRACK.
-
-| DSN | |
-|---|---|
-| `cdp://local` | Launches a local browser. Takes `headless=false`, `exec_path=/path/to/chrome` and `sandbox=false`, which Chrome needs as root, e.g. in Docker |
-| `cdp+ws://127.0.0.1:9222` | A browser started with `--remote-debugging-port=9222` |
-| `cdp+wss://host?token=...` | A hosted browser, the query is passed on as it is |
-
-Every DSN also takes `max_pages` (default 4), `page_timeout` (45s), `retire_after` (pages before the browser is restarted, 0 never), `block` (e.g. `image,font`), `max_sessions` (sessions kept open, 16) and `session_idle` (5m). Renders run on `max_pages` workers of their own, so other requests don't wait behind them. See the [JS Rendering example](./_examples/js_rendering).
+See the [browser docs](https://goscrapy.com/downloaders/browser) for scripts, sessions and the DSN options, and the [JS Rendering example](./_examples/js_rendering).
  
 ## Duplicate Requests
 
@@ -358,163 +408,11 @@ A request is a duplicate when its method, URL, headers, body, downloader, hints 
 
 The `DupeFilter` middleware still works and has the same keys. Use one or the other, a store shared by both would drop every request.
  
-## Getting Started
+## Distributed Crawling
 
-> [!IMPORTANT]
-> GoScrapy requires **Go 1.26** or higher.
+A crawl can be shared across processes and machines. Pass a task queue that implements `scheduler.ITaskQueue`, e.g. on Redis, to `gos.Config.TaskQueue`, every process then pushes the requests it schedules to it and pulls the next one from it. Callbacks are found by their name, so export the ones another process may run. A shared `engine.IDupeStore` drops duplicates across all of them.
 
-### 1. Install GoScrapy CLI
-
-```sh
-go install github.com/tech-engine/goscrapy/cmd/...@latest
-```
-> [!TIP]
-> This command installs both `goscrapy` and the shorter `gos` alias. You can use either command to run the scaffolding tool!
-
-### 2. Verify Installation
-
-```sh
-gos -v
-# or
-goscrapy -v
-```
-
-### 3. Create a New Project
-
-```sh
-goscrapy startproject books_to_scrape
-```
-This will automatically initialize a new Go module and generate all necessary files. You will also be prompted to resolve dependencies (`go mod tidy`) instantly.
-
-```sh
-\tech-engine\go\go-test-scrapy> goscrapy startproject books_to_scrape
-
-🚀 GoScrapy generating project files. Please wait!
-
-📦 Initializing Go module: books_to_scrape...
-✔️  books_to_scrape\base.go
-✔️  books_to_scrape\constants.go
-✔️  books_to_scrape\errors.go
-✔️  books_to_scrape\job.go
-✔️  main.go
-✔️  books_to_scrape\record.go
-✔️  books_to_scrape\spider.go
-
-📦 Do you want to resolve dependencies now (go mod tidy)? [Y/n]: Y
-📦 Resolving dependencies...
-
-✨ Congrats, books_to_scrape created successfully.
-```
-
-## Quick Look: Powerful Features
-
-GoScrapy streamlines your workflow by allowing you to configure middlewares and export pipelines in a centralized `settings.go` file.
-
-### settings.go
-This file is automatically generated by the CLI and allows you to configure middlewares and export pipelines in a centralized location.
-```go
-package myspider
-
-import (
-	"time"
-
-	"github.com/tech-engine/goscrapy/pkg/engine"
-	"github.com/tech-engine/goscrapy/pkg/middlewaremanager"
-	"github.com/tech-engine/goscrapy/pkg/builtin/middlewares"
-	"github.com/tech-engine/goscrapy/pkg/builtin/pipelines/csv"
-)
-
-// Prepare CSV export pipeline
-var export2CSV = csv.New[*Record](csv.Options{
-	Filename: "itstimeitsnowornever.csv",
-})
-
-// Export to CSV instantly
-var PIPELINES = []engine.IPipeline[*Record]{
-	export2CSV,
-}
-```
-
-### base.go
-The boilerplate engine setup is hidden away in `base.go`, which is generated by the CLI but still configurable if needed.
-
-```go
-package myspider
-
-import (
-	"context"
-	"github.com/tech-engine/goscrapy/pkg/gos"
-)
-
-type Spider struct {
-	gos.ICoreSpider[*Record]
-}
-
-func New(ctx context.Context) (*Spider, error) {
-	// Initialize the application, DUPESTORE from settings.go drops duplicate requests
-	app, err := gos.New[*Record](&gos.Config{DupeStore: DUPESTORE})
-	if err != nil {
-		return nil, err
-	}
-
-	app.WithMiddlewares(MIDDLEWARES...).
-		WithPipelines(PIPELINES...)
-
-	spider := &Spider{
-		ICoreSpider: app,
-	}
-
-	// Auto-discovery: Engine will find Open/Close methods via reflection
-	app.RegisterSpider(spider)
-
-	go func() {
-		_ = app.Start(ctx)
-	}()
-
-	return spider, nil
-}
-```
-
-### spider.go
-Your `spider.go` (also scaffolded by the CLI) remains clean and focused entirely on parsing.
-
-```go
-package myspider
-
-import (
-	"context"
-	"encoding/json"
-
-	"github.com/tech-engine/goscrapy/pkg/core"
-)
-
-// open is auto-called by goscrapy during engine startup
-func (s *Spider) Open(ctx context.Context) {
-	req := s.Request(ctx).Url("https://httpbin.org/get")
-	s.Parse(req, s.parse)
-}
-
-func (s *Spider) parse(ctx context.Context, resp core.IResponseReader) {
-	s.Logger().Infof("status: %d", resp.StatusCode())
-
-	var data Record
-	if err := json.Unmarshal(resp.Bytes(), &data); err != nil {
-		s.Logger().Errorf("failed to unmarshal record: %v", err)
-		return
-	}
-
-	// Yield sends the data securely to your configured pipelines
-	s.Yield(&data)
-}
-
-// close is auto-called by goscrapy during engine shutdown
-func (s *Spider) Close(ctx context.Context) {
-}
-```
-
-<p align="center">
-  <img width="600" src="./assets/demo.gif">
-</p>
+The [Distributed Scraping example](./_examples/distributed_scraping) has a Redis queue, see the [docs](https://goscrapy.com/advanced/distributed) for the rest.
 
 ## Status Note
 
