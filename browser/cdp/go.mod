@@ -7,7 +7,7 @@ require (
 	github.com/chromedp/chromedp v0.24.8
 	github.com/stretchr/testify v1.12.1
 	github.com/tech-engine/goscrapy v1.6.0
-	github.com/tech-engine/goscrapy/browser v0.5.0
+	github.com/tech-engine/goscrapy/browser v0.6.0
 )
 
 require (
