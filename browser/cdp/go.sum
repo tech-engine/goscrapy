@@ -20,8 +20,8 @@ github.com/stretchr/testify v1.12.1 h1:EuwCh5fleGS7H32xRwO3wRGT7DxrDhLAT6FF8MpWD
 github.com/stretchr/testify v1.12.1/go.mod h1:MDEgiDPPsNp5cuIrHPPCyornHKgEVbtFUmoNlxoYthg=
 github.com/tech-engine/goscrapy v1.6.0 h1:A9fhSlqL+WvQBp/jaPo2VkWivxYRGs9l7Sz98ZYdZUw=
 github.com/tech-engine/goscrapy v1.6.0/go.mod h1:tBPTmBCouSXK0P6B6ydQklebriTN4lb/y80P5UsPrxA=
-github.com/tech-engine/goscrapy/browser v0.5.0 h1:Dggn4uwK2mjV+uSQp1tepi/o2E1kurKU63OSf4thgVo=
-github.com/tech-engine/goscrapy/browser v0.5.0/go.mod h1:sC4xk12VsR35VqRGBvTvVRf942BXoFbW+b4oWf2h2Ow=
+github.com/tech-engine/goscrapy/browser v0.6.0 h1:9H6NAA/ax9tkUMdm3WEsYVqwiBLzGZ1sRsycP47Wzm4=
+github.com/tech-engine/goscrapy/browser v0.6.0/go.mod h1:niY3Ae1eMXX8n1HvJaJJ4hntY+5yNGkwQYD0nSsSuB8=
 github.com/yuin/goldmark v1.4.13/go.mod h1:6yULJ656Px+3vBD8DxQVa3kxgyrAnzto9xy5taEt/CY=
 go.yaml.in/yaml/v3 v3.0.5 h1:N6y/pJk8buWs9NY5ERU2HSMfm+IuD/OtfdAnq6kESPw=
 go.yaml.in/yaml/v3 v3.0.5/go.mod h1:HVTZu1O7/Vkt2N+BFy8Zza+lnLsABggaTM2ZpNIGuKg=
