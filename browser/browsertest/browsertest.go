@@ -71,12 +71,28 @@ window.addEventListener("scroll", () => {
 	"/eval": `<p>eval</p>`,
 
 	"/cookie": `<script>document.cookie = "leak=1; path=/"</script>`,
+
+	"/init": `<p id="main"></p><p id="frame"></p>
+<script>document.getElementById("main").textContent = "" + window.gosInit</script>
+<iframe src="/init-frame"></iframe>`,
+
+	"/init-frame": `<script>parent.document.getElementById("frame").textContent = "" + window.gosInit</script>`,
+
+	"/block-url": `<p id="out"></p>
+<script src="/blocked.js?v=1" onerror="document.getElementById('out').textContent = 'blocked'"></script>`,
 }
+
+// the second sees the first ran
+var (
+	initA = browser.NewInitScript("browsertest.a", `window.gosInit = "a"`)
+	initB = browser.NewInitScript("browsertest.b", `window.gosInit += "b"`)
+)
 
 type suite struct {
 	exec    *executor.Executor
 	srv     *httptest.Server
 	images  atomic.Int32
+	scripts atomic.Int32
 	proxied atomic.Int32
 }
 
@@ -242,6 +258,36 @@ func Run(t *testing.T, dsn string) {
 		if s.images.Load() == 0 {
 			t.Errorf("the image wasn't loaded without blocking")
 		}
+	})
+
+	t.Run("InitScript", func(t *testing.T) {
+		t.Parallel()
+		resp, _ := s.renderOptional(t, browser.Steps().InitScript(initA).InitScript(initB), s.request("/init"))
+		s.expect(t, resp, "#main", "ab")
+		s.expect(t, resp, "#frame", "ab")
+	})
+
+	t.Run("BlockURL", func(t *testing.T) {
+		t.Parallel()
+		resp, _ := s.renderOptional(t, browser.Steps().BlockURL("*/blocked.js?v=*"), s.request("/block-url"))
+		s.expect(t, resp, "#out", "blocked")
+
+		// with proxy credentials, where a driver may pause every request
+		host := strings.TrimPrefix(s.srv.URL, "http://")
+		req := (&core.Request{}).Url("http://fixture.test/block-url").Proxy("http://" + proxyAuth + "@" + host)
+		resp, _ = s.render(t, browser.Steps().BlockURL("*/blocked.js?v=*"), req)
+		s.expect(t, resp, "#out", "blocked")
+
+		if got := s.scripts.Load(); got != 0 {
+			t.Fatalf("a blocked script was loaded %d times", got)
+		}
+
+		// only * is special, ? is a character
+		resp, _ = s.render(t, browser.Steps().BlockURL("*/blocked?js*"), s.request("/block-url"))
+		s.expect(t, resp, "#out", "loaded")
+
+		resp, _ = s.render(t, browser.Steps(), s.request("/block-url"))
+		s.expect(t, resp, "#out", "loaded")
 	})
 
 	t.Run("Headers", func(t *testing.T) {
@@ -446,6 +492,26 @@ func (s *suite) render(t *testing.T, spec browser.Spec, req *core.Request) (core
 	return resp, res
 }
 
+// renderOptional is render for what a driver may not do, it skips the test if the driver can't
+func (s *suite) renderOptional(t *testing.T, spec browser.Spec, req *core.Request) (core.IResponseReader, *browser.Result) {
+	t.Helper()
+
+	resp := worker.NewResponse()
+	err := s.exec.Execute(spec.Render(req.Context(t.Context())), resp)
+	if errors.Is(err, browser.ErrUnsupported) && core.IsPermanent(err) {
+		t.Skipf("the driver can't: %v", err)
+	}
+	if err != nil {
+		t.Fatalf("render %s: %v", req.URL, err)
+	}
+
+	res, ok := browser.ResultFrom(resp)
+	if !ok {
+		t.Fatalf("render %s: no result", req.URL)
+	}
+	return resp, res
+}
+
 func (s *suite) expect(t *testing.T, resp core.IResponseReader, sel, want string) {
 	t.Helper()
 	if got := strings.Join(resp.Css(sel).Text(), ""); got != want {
@@ -474,6 +540,10 @@ func (s *suite) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		s.images.Add(1)
 		w.Header().Set("Content-Type", "image/svg+xml")
 		fmt.Fprint(w, `<svg xmlns="http://www.w3.org/2000/svg" width="1" height="1"/>`)
+	case "/blocked.js":
+		s.scripts.Add(1)
+		w.Header().Set("Content-Type", "text/javascript")
+		fmt.Fprint(w, `document.getElementById("out").textContent = "loaded"`)
 	case "/redirect":
 		http.Redirect(w, r, "/script", http.StatusFound)
 	case "/see-other":

@@ -48,6 +48,8 @@ type fakeDriver struct {
 	maxActive int
 	// runs on every page call, to block or fail it
 	hook func(ctx context.Context, call string) error
+	// pages with only the PageDriver methods, like a driver older than InitScripter and URLBlocker
+	basic bool
 }
 
 func (d *fakeDriver) Open(ctx context.Context) (Backend, error) {
@@ -77,6 +79,10 @@ func (b *fakeBackend) NewPage(ctx context.Context, opts PageOptions) (PageDriver
 	b.d.active++
 	b.d.maxActive = max(b.d.maxActive, b.d.active)
 	b.d.mu.Unlock()
+
+	if b.d.basic {
+		return struct{ PageDriver }{p}, nil
+	}
 	return p, nil
 }
 
@@ -205,6 +211,14 @@ func (p *fakePage) Cookies(ctx context.Context) ([]*http.Cookie, error) {
 		{Name: "token", Value: "x", Domain: "example.com", Path: "/"},
 		{Name: "ad", Value: "1", Domain: "ads.example.net", Path: "/"},
 	}, nil
+}
+
+func (p *fakePage) AddInitScript(ctx context.Context, js string) error {
+	return p.call(ctx, "init "+js)
+}
+
+func (p *fakePage) BlockURLs(ctx context.Context, globs []string) error {
+	return p.call(ctx, "block_url "+strings.Join(globs, " "))
 }
 
 func (p *fakePage) Close() error {
@@ -341,6 +355,51 @@ func TestUnsupported(t *testing.T) {
 		assert.True(t, core.IsPermanent(err), name)
 	}
 	assert.Empty(t, d.backends)
+}
+
+var (
+	initA = NewInitScript("test.a", "window.a = 1")
+	initB = NewInitScript("test.b", "window.b = 1")
+)
+
+func TestPrepare(t *testing.T) {
+	d := &fakeDriver{}
+	p := New(d, nil)
+	defer p.Close()
+
+	req := Steps().InitScript(initA).WaitFor(".x").InitScript(initB).BlockURL("*/ads/*", "*.js?v=*").Render(newRequest())
+	_, err := send(t.Context(), p, req)
+	require.NoError(t, err)
+
+	require.Len(t, d.pages, 1)
+	assert.Equal(t, []string{
+		"init window.a = 1",
+		"init window.b = 1",
+		"block_url */ads/* *.js?v=*",
+		"navigate http://example.com/start goscrapy",
+		"wait_visible .x",
+		"html",
+	}, d.pages[0].calls)
+
+	// a driver without them fails before it navigates
+	d = &fakeDriver{basic: true}
+	p = New(d, nil)
+	defer p.Close()
+
+	for name, req := range map[string]*core.Request{
+		"init":      Steps().InitScript(initA).Render(newRequest()),
+		"block_url": Steps().BlockURL("*/ads/*").Render(newRequest()),
+	} {
+		_, err := send(t.Context(), p, req)
+		assert.ErrorIs(t, err, ErrUnsupported, name)
+		assert.True(t, core.IsPermanent(err), name)
+	}
+
+	require.Len(t, d.pages, 2)
+	for _, page := range d.pages {
+		assert.Empty(t, page.calls)
+		assert.True(t, page.closed)
+	}
 }
 
 func TestMethods(t *testing.T) {

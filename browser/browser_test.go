@@ -54,6 +54,8 @@ func TestSpecFrom(t *testing.T) {
 		`{"v":1,"timeout":-1}`:                               "browser: negative timeout",
 		`{"v":1,"steps":[{"do":"run"}]}`:                     "browser: step run is missing its argument",
 		`{"v":1,"steps":[{"do":"run","script":"pkg.gone"}]}`: "browser: unknown script pkg.gone",
+		`{"v":1,"init":["pkg.gone"]}`:                        "browser: unknown init script pkg.gone",
+		`{"v":1,"block_url":["*/ads/*",""]}`:                 "browser: empty block_url glob",
 	} {
 		ctx := core.InjectCtxValue(context.Background(), "GOSHints", map[string]string{specHint: raw})
 		_, err := specFrom(ctx)
@@ -76,9 +78,21 @@ func TestMatch(t *testing.T) {
 		{"*ab*ab", "ab", false},
 		{"a*a", "a", false},
 		{"*", "", true},
+		{"*/a?c.js", "https://example.com/abc.js", false},
+		{"*/a?c.js", "https://example.com/a?c.js", true},
 	} {
-		assert.Equal(t, tc.want, match(tc.glob, tc.s), "%s %s", tc.glob, tc.s)
+		assert.Equal(t, tc.want, Match(tc.glob, tc.s), "%s %s", tc.glob, tc.s)
 	}
+}
+
+func TestInitScript(t *testing.T) {
+	req := Steps().InitScript(initA).InitScript(initB).InitScript(initA).BlockURL("*/ads/*").Render((&core.Request{}).Url("https://example.com"))
+	assert.JSONEq(t, `{"v":1,"init":["test.a","test.b"],"block_url":["*/ads/*"]}`, req.Hints_[specHint])
+
+	assert.Panics(t, func() { NewInitScript("test.a", "window.a = 2") })
+	assert.Panics(t, func() { NewInitScript("", "window.a = 1") })
+	assert.Panics(t, func() { NewInitScript("test.empty", "") })
+	assert.Panics(t, func() { Steps().InitScript(InitScript{}) })
 }
 
 type scripter struct{}

@@ -252,7 +252,7 @@ func (p *Pool) render(ctx context.Context, req *http.Request, body []byte, s spe
 
 	if len(s.Capture) > 0 {
 		opts.Capture = func(u string) bool {
-			return slices.ContainsFunc(s.Capture, func(glob string) bool { return match(glob, u) })
+			return slices.ContainsFunc(s.Capture, func(glob string) bool { return Match(glob, u) })
 		}
 	}
 
@@ -278,6 +278,10 @@ func (p *Pool) render(ctx context.Context, req *http.Request, body []byte, s spe
 	}
 	defer pd.Close()
 
+	if err := prepare(ctx, pd, s); err != nil {
+		return nil, err
+	}
+
 	// an empty method is a GET, as with net/http
 	doc, err := pd.Navigate(ctx, cmp.Or(req.Method, http.MethodGet), req.URL.String(), req.Header, body)
 	if err != nil {
@@ -301,6 +305,36 @@ func (p *Pool) render(ctx context.Context, req *http.Request, body []byte, s spe
 		return nil, fmt.Errorf("browser: captured: %w", err)
 	}
 	return resp, nil
+}
+
+// prepare sets the page up for the spec before it navigates
+func prepare(ctx context.Context, pd PageDriver, s spec) error {
+	if len(s.Init) > 0 {
+		is, ok := pd.(InitScripter)
+		if !ok {
+			return core.Permanent(fmt.Errorf("%w init scripts, the driver can't run them", ErrUnsupported))
+		}
+
+		for _, name := range s.Init {
+			// specFrom checked it's registered
+			js, _ := initScripts.Load(name)
+			if err := is.AddInitScript(ctx, js.(string)); err != nil {
+				return fmt.Errorf("browser: init script %s: %w", name, err)
+			}
+		}
+	}
+
+	if len(s.BlockURL) > 0 {
+		ub, ok := pd.(URLBlocker)
+		if !ok {
+			return core.Permanent(fmt.Errorf("%w block_url, the driver can't block urls", ErrUnsupported))
+		}
+
+		if err := ub.BlockURLs(ctx, s.BlockURL); err != nil {
+			return fmt.Errorf("browser: block urls: %w", err)
+		}
+	}
+	return nil
 }
 
 // response is the page as it is now, ctx is its request's

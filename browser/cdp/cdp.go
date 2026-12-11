@@ -34,6 +34,7 @@ import (
 	"github.com/chromedp/cdproto/emulation"
 	"github.com/chromedp/cdproto/fetch"
 	"github.com/chromedp/cdproto/network"
+	cdppage "github.com/chromedp/cdproto/page"
 	"github.com/chromedp/cdproto/target"
 	"github.com/chromedp/chromedp"
 	"github.com/chromedp/chromedp/kb"
@@ -57,6 +58,9 @@ var resourceTypes = map[string]network.ResourceType{
 
 // Chrome fails these whatever their case, as fetch does
 var forbiddenMethods = []string{"CONNECT", "TRACE", "TRACK"}
+
+// Fetch takes ? as any one character and \ as an escape, a glob only *
+var globEscaper = strings.NewReplacer(`\`, `\\`, `?`, `\?`)
 
 type driver struct {
 	// a remote browser's address, empty for a local one
@@ -275,6 +279,7 @@ type page struct {
 	captured []*captured
 	answered map[fetch.RequestID]struct{}
 	nav      *nav
+	blockURL []string
 }
 
 // nav is a navigation with a method other than GET or a body. Chrome navigates with a GET,
@@ -312,13 +317,25 @@ func (p *page) setup(ctx context.Context, t *chromedp.Target) error {
 	return err
 }
 
-// patterns pause the blocked types and more
+// patterns pause the blocked types and urls, and more
 func (p *page) patterns(more ...network.ResourceType) []*fetch.RequestPattern {
 	var patterns []*fetch.RequestPattern
 	for _, rt := range slices.Concat(p.block, more) {
 		patterns = append(patterns, &fetch.RequestPattern{ResourceType: rt})
 	}
+
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	for _, glob := range p.blockURL {
+		patterns = append(patterns, &fetch.RequestPattern{URLPattern: globEscaper.Replace(glob)})
+	}
 	return patterns
+}
+
+func (p *page) blocked(u string) bool {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	return slices.ContainsFunc(p.blockURL, func(glob string) bool { return browser.Match(glob, u) })
 }
 
 // onEvent runs on the tab's reader, so commands go to another goroutine
@@ -380,7 +397,7 @@ func (p *page) readBody(id network.RequestID, c *captured) {
 
 // errors are left out, they only come from a page being closed
 func (p *page) paused(ev *fetch.EventRequestPaused) {
-	if slices.Contains(p.block, ev.ResourceType) {
+	if slices.Contains(p.block, ev.ResourceType) || p.blocked(ev.Request.URL) {
 		cdproto.Call(p.ctx, p.target, fetch.FailRequest, fetch.FailRequestParams{
 			RequestID:   ev.RequestID,
 			ErrorReason: network.ErrorReasonBlockedByClient,
@@ -491,6 +508,25 @@ func call[P, R any](c cdproto.Command[P, R], params P) chromedp.Action[chromedp.
 		_, err := cdproto.Call(ctx, t, c, params)
 		return err
 	})
+}
+
+func (p *page) AddInitScript(ctx context.Context, js string) error {
+	_, err := run(ctx, p, call(cdppage.AddScriptToEvaluateOnNewDocument, cdppage.AddScriptToEvaluateOnNewDocumentParams{Source: js}))
+	return err
+}
+
+func (p *page) BlockURLs(ctx context.Context, globs []string) error {
+	p.mu.Lock()
+	p.blockURL = globs
+	p.mu.Unlock()
+
+	// with proxy credentials every request is paused already
+	if p.user != nil {
+		return nil
+	}
+
+	_, err := run(ctx, p, call(fetch.Enable, fetch.EnableParams{Patterns: p.patterns()}))
+	return err
 }
 
 func (p *page) Navigate(ctx context.Context, method, u string, header http.Header, body []byte) (*browser.Document, error) {
@@ -734,3 +770,8 @@ func httpHeader(h network.Headers) http.Header {
 	}
 	return header
 }
+
+var (
+	_ browser.InitScripter = (*page)(nil)
+	_ browser.URLBlocker   = (*page)(nil)
+)
