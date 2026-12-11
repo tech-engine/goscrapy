@@ -3,7 +3,7 @@ module fingerprint_spoofing
 go 1.26.0
 
 require (
-	github.com/tech-engine/goscrapy v1.5.0
+	github.com/tech-engine/goscrapy v1.6.0
 	github.com/tech-engine/goscrapy/downloader/azuretls v0.1.1
 )
 
@@ -47,9 +47,9 @@ require (
 	github.com/refraction-networking/utls v1.8.2 // indirect
 	github.com/rivo/uniseg v0.4.7 // indirect
 	github.com/xo/terminfo v1.0.0 // indirect
-	golang.org/x/crypto v0.60.0 // indirect
-	golang.org/x/net v0.64.0 // indirect
+	golang.org/x/crypto v0.61.0 // indirect
+	golang.org/x/net v0.65.0 // indirect
 	golang.org/x/sync v0.25.0 // indirect
-	golang.org/x/sys v0.50.0 // indirect
-	golang.org/x/text v0.44.0 // indirect
+	golang.org/x/sys v0.51.0 // indirect
+	golang.org/x/text v0.45.0 // indirect
 )
