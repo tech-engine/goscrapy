@@ -72,6 +72,18 @@ type PageDriver interface {
 	Close() error
 }
 
+// InitScripter is a PageDriver that runs js in every document of the page before the document's own.
+// The pool calls it before Navigate, without it a render with init scripts fails with ErrUnsupported.
+type InitScripter interface {
+	AddInitScript(ctx context.Context, js string) error
+}
+
+// URLBlocker is a PageDriver that fails the page's requests whose URL matches a glob, see Match.
+// The pool calls it before Navigate, without it a render that blocks URLs fails with ErrUnsupported.
+type URLBlocker interface {
+	BlockURLs(ctx context.Context, globs []string) error
+}
+
 // Document is the main document's response
 type Document struct {
 	Status int

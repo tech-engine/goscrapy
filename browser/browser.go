@@ -54,6 +54,27 @@ var scripts sync.Map
 // a closure is named after the func it's in, e.g. pkg.f.func1, so two of them can share a name
 var closureName = regexp.MustCompile(`\.func\d+(\.\d+)*$`)
 
+// InitScript is js that runs in every document of a render before the document's own, see Spec.InitScript
+type InitScript struct {
+	name string
+}
+
+// init scripts by name, a spec only carries the name
+var initScripts sync.Map
+
+// NewInitScript registers js under name. The spec carries the name and the node that renders looks
+// it up, so it must be registered on every node, e.g. as a package var. A name is registered once.
+func NewInitScript(name, js string) InitScript {
+	if name == "" || js == "" {
+		panic("browser: NewInitScript needs a name and js")
+	}
+
+	if _, dup := initScripts.LoadOrStore(name, js); dup {
+		panic("browser: NewInitScript called twice for " + name)
+	}
+	return InitScript{name: name}
+}
+
 // Spec is what a render does once the page has loaded. Every method returns a copy,
 // so a Spec can be declared once, shared and extended.
 type Spec struct {
@@ -61,11 +82,13 @@ type Spec struct {
 }
 
 type spec struct {
-	V       int           `json:"v"`
-	Steps   []step        `json:"steps,omitempty"`
-	Capture []string      `json:"capture,omitempty"`
-	Block   []string      `json:"block,omitempty"`
-	Timeout time.Duration `json:"timeout,omitempty"`
+	V        int           `json:"v"`
+	Init     []string      `json:"init,omitempty"`
+	Steps    []step        `json:"steps,omitempty"`
+	Capture  []string      `json:"capture,omitempty"`
+	Block    []string      `json:"block,omitempty"`
+	BlockURL []string      `json:"block_url,omitempty"`
+	Timeout  time.Duration `json:"timeout,omitempty"`
 }
 
 type step struct {
@@ -155,7 +178,20 @@ func (s Spec) Run(fn Script) Spec {
 	return s.then(step{Do: "run", Script: name})
 }
 
-// Capture keeps the responses whose URL matches a glob, * matches anything.
+// InitScript runs is in every document the render loads, before the document's own scripts.
+// It covers the whole render, wherever it is in the chain.
+func (s Spec) InitScript(is InitScript) Spec {
+	if is.name == "" {
+		panic("browser: InitScript needs a script from NewInitScript")
+	}
+
+	if !slices.Contains(s.spec.Init, is.name) {
+		s.spec.Init = append(slices.Clip(s.spec.Init), is.name)
+	}
+	return s
+}
+
+// Capture keeps the responses whose URL matches a glob, see Match.
 // It covers the whole render, wherever it is in the chain.
 func (s Spec) Capture(globs ...string) Spec {
 	s.spec.Capture = append(slices.Clip(s.spec.Capture), globs...)
@@ -165,6 +201,12 @@ func (s Spec) Capture(globs ...string) Spec {
 // Block stops the page from loading image, media, font or stylesheet resources, for the whole render
 func (s Spec) Block(types ...string) Spec {
 	s.spec.Block = append(slices.Clip(s.spec.Block), types...)
+	return s
+}
+
+// BlockURL fails the page's requests whose URL matches a glob, see Match, for the whole render
+func (s Spec) BlockURL(globs ...string) Spec {
+	s.spec.BlockURL = append(slices.Clip(s.spec.BlockURL), globs...)
 	return s
 }
 
@@ -242,6 +284,17 @@ func (s *spec) validate() error {
 		}
 	}
 
+	for _, name := range s.Init {
+		if _, ok := initScripts.Load(name); !ok {
+			return fmt.Errorf("browser: unknown init script %s, register it on every node, e.g. as a package var", name)
+		}
+	}
+
+	// a driver may take an empty pattern as one that matches everything
+	if slices.Contains(s.BlockURL, "") {
+		return errors.New("browser: empty block_url glob")
+	}
+
 	if s.Timeout < 0 {
 		return fmt.Errorf("browser: negative timeout %s", s.Timeout)
 	}
@@ -257,8 +310,9 @@ func checkBlock(types []string) error {
 	return nil
 }
 
-// match reports whether s matches glob, where * matches any run of characters, / included
-func match(glob, s string) bool {
+// Match reports whether s matches glob, where * matches any run of characters, / included,
+// and nothing else is special. Capture and BlockURL match URLs with it.
+func Match(glob, s string) bool {
 	parts := strings.Split(glob, "*")
 	if len(parts) == 1 {
 		return glob == s
