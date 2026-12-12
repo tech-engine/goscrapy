@@ -205,21 +205,27 @@ func TestMaxInflight(t *testing.T) {
 
 type reportSolver struct {
 	stubSolver
-	ok *bool
+	task Task
+	ok   bool
 }
 
-func (s *reportSolver) Report(ctx context.Context, sol Solution, ok bool) error {
-	*s.ok = ok
+func (s *reportSolver) Report(ctx context.Context, t Task, sol Solution, ok bool) error {
+	s.task = t
+	s.ok = ok
 
 	return nil
 }
 
 func TestReport(t *testing.T) {
-	err := wrap(&stubSolver{}, 0).(Reporter).Report(t.Context(), Solution{}, false)
+	err := wrap(&stubSolver{}, 0).(Reporter).Report(t.Context(), Turnstile{}, Solution{}, false)
 	assert.ErrorIs(t, err, ErrUnsupported)
 	assert.True(t, core.IsPermanent(err))
 
-	ok := true
-	require.NoError(t, wrap(&reportSolver{ok: &ok}, 0).(Reporter).Report(t.Context(), Solution{}, false))
-	assert.False(t, ok)
+	r := &reportSolver{
+		ok: true,
+	}
+
+	require.NoError(t, wrap(r, 0).(Reporter).Report(t.Context(), Turnstile{}, Solution{}, false))
+	assert.Equal(t, Turnstile{}, r.task)
+	assert.False(t, r.ok)
 }

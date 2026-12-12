@@ -384,7 +384,7 @@ func Report(ctx context.Context, resp core.IResponseReader, ok bool) error {
 			continue
 		}
 
-		if err := r.Report(ctx, s.Solution, ok); err != nil && !errors.Is(err, ErrUnsupported) {
+		if err := r.Report(ctx, s.Task, s.Solution, ok); err != nil && !errors.Is(err, ErrUnsupported) {
 			errs = append(errs, err)
 		}
 	}

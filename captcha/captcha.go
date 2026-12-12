@@ -139,7 +139,7 @@ type Solver interface {
 	Solve(ctx context.Context, t Task) (Solution, error)
 }
 
-// Reporter is a Solver that can tell its service whether an answer worked
+// Reporter is a Solver that can tell its service whether its answer to t worked
 type Reporter interface {
-	Report(ctx context.Context, s Solution, ok bool) error
+	Report(ctx context.Context, t Task, s Solution, ok bool) error
 }
