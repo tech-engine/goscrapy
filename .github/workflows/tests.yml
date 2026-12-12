@@ -62,8 +62,8 @@ jobs:
       - name: Test browser modules against local code
         run: cd browser && go work init . .. ./cdp && go vet ./... ./cdp/... && go test -race -v ./... ./cdp/...
 
-      - name: Test captcha module against local code
-        run: cd captcha && go work init . .. ../browser ../browser/cdp && go vet ./... && go test -race -v ./...
+      - name: Test captcha modules against local code
+        run: cd captcha && go work init . ./tasks .. ../browser ../browser/cdp && go vet ./... ./tasks/... && go test -race -v ./... ./tasks/...
 
       - name: Vet examples against local code
         run: |
@@ -80,6 +80,7 @@ jobs:
           (cd browser && go run golang.org/x/vuln/cmd/govulncheck@latest ./...) || exit 1
           (cd browser/cdp && go run golang.org/x/vuln/cmd/govulncheck@latest ./...) || exit 1
           (cd captcha && go run golang.org/x/vuln/cmd/govulncheck@latest ./...) || exit 1
+          (cd captcha/tasks && go run golang.org/x/vuln/cmd/govulncheck@latest ./...) || exit 1
 
   notify:
     name: Notify Discord
