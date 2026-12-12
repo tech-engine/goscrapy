@@ -171,13 +171,13 @@ func (s *solver) Solve(ctx context.Context, t Task) (Solution, error) {
 	return sol, nil
 }
 
-func (s *solver) Report(ctx context.Context, sol Solution, ok bool) error {
+func (s *solver) Report(ctx context.Context, t Task, sol Solution, ok bool) error {
 	r, reports := s.Solver.(Reporter)
 	if !reports {
 		return core.Permanent(fmt.Errorf("%w reports", ErrUnsupported))
 	}
 
-	return classify(r.Report(ctx, sol, ok))
+	return classify(r.Report(ctx, t, sol, ok))
 }
 
 // classify marks the errors a retry won't fix as permanent, so the request isn't retried
