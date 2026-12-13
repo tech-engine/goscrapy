@@ -388,7 +388,7 @@ func (s *Spider) parse(ctx context.Context, resp core.IResponseReader) {
 }
 ```
 
-Steps run in order: `WaitFor`, `WaitReady`, `WaitIdle`, `Sleep`, `Click`, `ClickIfVisible`, `Type`, `Press`, `ScrollDown`, `Eval`, `Screenshot` and `Run`. `Capture`, `Block` and `Timeout` cover the whole render. A spec is a value, so it's safe to share and extend, e.g. `quotesPage.Click("#more")`.
+Steps run in order: `WaitFor`, `WaitReady`, `WaitIdle`, `Sleep`, `Click`, `ClickIfVisible`, `Type`, `Press`, `ScrollDown`, `Eval`, `Screenshot` and `Run`. `InitScript`, `Capture`, `Block`, `BlockURL` and `Timeout` cover the whole render. A spec is a value, so it's safe to share and extend, e.g. `quotesPage.Click("#more")`.
 
 When a page needs some logic, `Run` drives it from Go, and a script that's a spider method can `Yield` and `Parse` as it goes, while the page is still open. Requests with the same `CookieJar` and proxy share a browser session, so a login done in the browser carries over, and a request renders with its method and body, e.g. a POST. The browser can be a local one, one started with `--remote-debugging-port` or a hosted one, and renders run on workers of their own, so other requests don't wait behind them.
 
