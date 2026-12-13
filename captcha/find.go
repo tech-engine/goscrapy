@@ -35,7 +35,8 @@ var markup = []struct {
 	},
 	{
 		kind: "hcaptcha",
-		sel:  ".h-captcha[data-sitekey]",
+		// a widget on a button renders in a copy of it, the copy isn't another widget
+		sel: ".h-captcha[data-sitekey]:not([data-hcaptcha-source-id])",
 	},
 	{
 		kind: "turnstile",
@@ -72,12 +73,10 @@ func Find(resp core.IResponseReader) []Widget {
 		site.Proxy, _ = core.ExtractCtxValue(req.Context(), "GOSProxy").(string)
 	}
 
-	return find(resp, site)
+	return find(resp, site, recaptchaScripts(resp.Css("script[src]").Attr("src")))
 }
 
-func find(resp core.IResponseReader, site Site) []Widget {
-	rc := recaptchaScripts(resp)
-
+func find(resp core.IResponseReader, site Site, rc recaptchaPage) []Widget {
 	var found []Widget
 	for _, m := range markup {
 		for _, n := range resp.Css(m.sel).GetAll() {
@@ -121,9 +120,9 @@ type recaptchaPage struct {
 	v3 string
 }
 
-func recaptchaScripts(resp core.IResponseReader) recaptchaPage {
+func recaptchaScripts(srcs []string) recaptchaPage {
 	var rc recaptchaPage
-	for _, src := range resp.Css("script[src]").Attr("src") {
+	for _, src := range srcs {
 		u, err := url.Parse(src)
 		if err != nil || (u.Host != "www.google.com" && u.Host != "www.recaptcha.net") {
 			continue

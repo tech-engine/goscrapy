@@ -145,6 +145,22 @@ func TestFind(t *testing.T) {
 			},
 		},
 		{
+			name: "hcaptcha bound rendered",
+			body: `<form><div class="h-captcha" data-sitekey="hc" data-hcaptcha-source-id="button[data-hcaptcha-widget-id='w1']"><textarea name="h-captcha-response"></textarea></div>
+<button class="h-captcha" data-sitekey="hc" data-hcaptcha-widget-id="w1">go</button></form>`,
+			want: []Widget{
+				{
+					Task: Hcaptcha{
+						Site:      site,
+						SiteKey:   "hc",
+						Invisible: true,
+					},
+					Element: "/html[1]/body[1]/form[1]/button[1]",
+					Fields:  []string{"h-captcha-response", "g-recaptcha-response"},
+				},
+			},
+		},
+		{
 			name: "turnstile",
 			body: `<div></div><div class="cf-turnstile" data-sitekey="ts" data-action="login" data-cdata="session" data-response-field-name="ts"></div>
 <div class="cf-turnstile" data-sitekey="ts" data-response-field="false"></div>`,

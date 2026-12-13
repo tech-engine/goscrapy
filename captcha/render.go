@@ -138,7 +138,8 @@ func findPage(ctx context.Context, p *browser.Page) ([]Widget, pageState, error)
 		return nil, st, err
 	}
 
-	markup := find(snap, site)
+	rc := recaptchaScripts(snap.Css("script[src]").Attr("src"))
+	markup := find(snap, site, rc)
 
 	args := make([][]any, 0, len(markup))
 	for _, w := range markup {
@@ -154,6 +155,7 @@ func findPage(ctx context.Context, p *browser.Page) ([]Widget, pageState, error)
 
 	var state struct {
 		Doc     float64
+		Scripts []string
 		Widgets []string
 		Hooked  *[]hooked
 	}
@@ -161,8 +163,8 @@ func findPage(ctx context.Context, p *browser.Page) ([]Widget, pageState, error)
 		return nil, st, err
 	}
 
-	// the page left meanwhile, the next check sees the new one
-	if state.Doc != page.Doc {
+	// the page left or added a reCAPTCHA script meanwhile, the next check sees it
+	if state.Doc != page.Doc || recaptchaScripts(state.Scripts) != rc {
 		return nil, pageState{}, nil
 	}
 
@@ -172,7 +174,6 @@ func findPage(ctx context.Context, p *browser.Page) ([]Widget, pageState, error)
 	twins := make(map[string]bool)
 	if state.Hooked != nil {
 		st.hooked = true
-		domain := recaptchaScripts(snap).domain
 
 		for _, h := range *state.Hooked {
 			twins[h.Element] = true
@@ -190,7 +191,7 @@ func findPage(ctx context.Context, p *browser.Page) ([]Widget, pageState, error)
 			}
 
 			w := Widget{
-				Task:    newTask(h.Kind, site, h.Data, domain),
+				Task:    newTask(h.Kind, site, h.Data, rc.domain),
 				Element: h.Element,
 				doc:     page.Doc,
 				hook:    h.ID,
