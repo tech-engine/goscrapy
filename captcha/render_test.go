@@ -43,18 +43,29 @@ var fakes = map[string]string{
   document.head.append(s);
 })()`,
 
-	// it calls the page back while it runs, before its load event
+	// it calls the page back while it runs, before its load event. Without render=explicit it renders
+	// the widgets in the markup, a button gets its field in a div before it.
 	"/fake/recaptcha-main.js": `(() => {
   const url = new URL(document.currentScript.src);
   const api = url.searchParams.has('enterprise') ? window.grecaptcha.enterprise : window.grecaptcha;
   let n = 0;
   api.render = c => {
+    const el = typeof c === 'string' ? document.getElementById(c) : c;
     const f = document.createElement('textarea');
     f.name = 'g-recaptcha-response';
     f.style.display = 'none';
-    (typeof c === 'string' ? document.getElementById(c) : c).append(f);
+    if (el.matches('button, input')) {
+      const div = document.createElement('div');
+      div.append(f);
+      el.before(div);
+    } else {
+      el.append(f);
+    }
     return n++;
   };
+  if ((url.searchParams.get('render') ?? 'onload') === 'onload') {
+    document.querySelectorAll('.g-recaptcha').forEach(el => api.render(el));
+  }
   api.execute = () => Promise.resolve('real-token');
   api.getResponse = () => '';
   api.reset = () => {};
@@ -64,18 +75,29 @@ var fakes = map[string]string{
   if (onload) window[onload]();
 })()`,
 
-	// its grecaptcha is the hcaptcha object, it calls the page back after its load event
+	// its grecaptcha is the hcaptcha object, it calls the page back after its load event. Without
+	// render=explicit it renders the widgets in the markup, a button in a copy of it before it.
 	"/fake/hcaptcha.js": `(() => {
   const url = new URL(document.currentScript.src);
   let n = 0;
   const api = {
     render(c) {
       const id = 'hc' + n++;
+      let el = typeof c === 'string' ? document.getElementById(c) : c;
+      if (el.matches('button, input')) {
+        const copy = document.createElement('div');
+        copy.className = 'h-captcha';
+        copy.dataset.sitekey = el.dataset.sitekey;
+        copy.dataset.hcaptchaSourceId = "button[data-hcaptcha-widget-id='" + id + "']";
+        el.dataset.hcaptchaWidgetId = id;
+        el.before(copy);
+        el = copy;
+      }
       for (const name of ['g-recaptcha-response', 'h-captcha-response']) {
         const f = document.createElement('textarea');
         f.name = name;
         f.style.display = 'none';
-        (typeof c === 'string' ? document.getElementById(c) : c).append(f);
+        el.append(f);
       }
       return id;
     },
@@ -86,6 +108,9 @@ var fakes = map[string]string{
   };
   window.hcaptcha = api;
   if (!window.grecaptcha) window.grecaptcha = api;
+  if ((url.searchParams.get('render') ?? 'onload') === 'onload') {
+    document.querySelectorAll('.h-captcha').forEach(el => api.render(el));
+  }
   const onload = url.searchParams.get('onload');
   if (onload) setTimeout(() => window[onload]());
 })()`,
@@ -134,14 +159,33 @@ var pages = map[string]string{
 	"/recaptcha-v3-bound": `<button id="bound" class="g-recaptcha" data-sitekey="rc-v3-bound" data-callback="submitForm" data-action="submit">submit</button>
 <script src="https://www.google.com/recaptcha/api.js"></script>`,
 
+	// its script renders it, the field goes next to the button
+	"/recaptcha-bound": `<button class="g-recaptcha" data-sitekey="rc-bound" data-callback="submitForm">submit</button>
+<script src="/fake/recaptcha.js" async defer></script>`,
+
+	// it adds the script after its load event, as an app does, enterprise.js is there for Find
+	"/recaptcha-late": `<div class="g-recaptcha" data-sitekey="rc-late" data-callback="done"></div>
+<script>addEventListener("load", () => setTimeout(() => {
+	for (const src of ["https://www.google.com/recaptcha/enterprise.js", "/fake/recaptcha.js?enterprise"]) {
+		const s = document.createElement("script")
+		s.src = src
+		document.head.append(s)
+	}
+}, 500))</script>`,
+
 	"/hcaptcha": `<div class="h-captcha" data-sitekey="hc" data-callback="done"></div>
 <script src="https://js.hcaptcha.com/1/api.js" async defer></script>`,
+
+	// its script renders it in a copy of the button, it's solved once
+	"/hcaptcha-bound": `<button class="h-captcha" data-sitekey="hc-bound" data-callback="submitForm">submit</button>
+<script src="/fake/hcaptcha.js" async defer></script>`,
 
 	"/turnstile": `<div class="cf-turnstile" data-sitekey="ts" data-action="login" data-cdata="session" data-response-field-name="ts" data-callback="done"></div>
 <script src="https://challenges.cloudflare.com/turnstile/v0/api.js" async defer></script>`,
 
 	// the page reads it with getResponse, or in its callback
-	"/turnstile-no-field": `<div class="cf-turnstile" data-sitekey="ts-no-field" data-response-field="false" data-callback="done"></div>`,
+	"/turnstile-no-field": `<div class="cf-turnstile" data-sitekey="ts-no-field" data-response-field="false" data-callback="done"></div>
+<script src="https://challenges.cloudflare.com/turnstile/v0/api.js" async defer></script>`,
 
 	// a widget that passed by itself, and a v3 token the page asks for later
 	"/self-and-v3": `<div class="cf-turnstile" data-sitekey="ts-self-v3"><input type="hidden" name="cf-turnstile-response" value="real-ts"></div>
@@ -229,16 +273,19 @@ var pages = map[string]string{
 
 	// it leaves while it's solved, for a page with a widget in the same place
 	"/nav-away": `<div class="cf-turnstile" data-sitekey="ts-nav" data-callback="done"></div>
+<script src="https://challenges.cloudflare.com/turnstile/v0/api.js" async defer></script>
 <script>const timer = setInterval(async () => {
 	if (await (await fetch("/signal?key=ts-nav")).text() !== "1") return
 	clearInterval(timer)
 	location.href = "/nav-target"
 }, 50)</script>`,
 
-	"/nav-target": `<div class="cf-turnstile" data-sitekey="ts-target" data-callback="done"></div>`,
+	"/nav-target": `<div class="cf-turnstile" data-sitekey="ts-target" data-callback="done"></div>
+<script src="https://challenges.cloudflare.com/turnstile/v0/api.js" async defer></script>`,
 
 	// a click brings a second captcha
 	"/two-solves": `<div class="h-captcha" data-sitekey="hc-first" data-callback="done"></div>
+<script src="https://js.hcaptcha.com/1/api.js" async defer></script>
 <div id="box2"></div>
 <input type="hidden" id="second" name="second">
 <button id="next" type="button" onclick="setTimeout(() => turnstile.render('#box2', {sitekey: 'ts-second', callback: t => document.getElementById('second').value = t}), 300)">next</button>
@@ -246,7 +293,8 @@ var pages = map[string]string{
 
 	"/v3-script": `<script src="https://www.google.com/recaptcha/api.js?render=rc-v3-script"></script>`,
 
-	"/slow": `<div class="cf-turnstile" data-sitekey="slow"></div>`,
+	"/slow": `<div class="cf-turnstile" data-sitekey="slow"></div>
+<script src="https://challenges.cloudflare.com/turnstile/v0/api.js" async defer></script>`,
 
 	"/plain": `<p>no captcha</p>`,
 }
@@ -464,6 +512,28 @@ func TestSolve(t *testing.T) {
 			fields: []string{"g-recaptcha-response"},
 		},
 		{
+			path: "/recaptcha-bound",
+			spec: bound,
+			key:  "rc-bound",
+			want: RecaptchaV2{
+				Site:      site("/recaptcha-bound"),
+				SiteKey:   "rc-bound",
+				Invisible: true,
+			},
+			fields: []string{"g-recaptcha-response"},
+		},
+		{
+			path: "/recaptcha-late",
+			spec: submit,
+			key:  "rc-late",
+			want: RecaptchaV2{
+				Site:       site("/recaptcha-late"),
+				SiteKey:    "rc-late",
+				Enterprise: true,
+			},
+			fields: []string{"g-recaptcha-response"},
+		},
+		{
 			path: "/hcaptcha",
 			spec: submit,
 			key:  "hc",
@@ -472,6 +542,17 @@ func TestSolve(t *testing.T) {
 				SiteKey: "hc",
 			},
 			fields: []string{"h-captcha-response"},
+		},
+		{
+			path: "/hcaptcha-bound",
+			spec: bound,
+			key:  "hc-bound",
+			want: Hcaptcha{
+				Site:      site("/hcaptcha-bound"),
+				SiteKey:   "hc-bound",
+				Invisible: true,
+			},
+			fields: []string{"h-captcha-response", "g-recaptcha-response"},
 		},
 		{
 			path: "/turnstile",

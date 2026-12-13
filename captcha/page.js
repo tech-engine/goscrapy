@@ -14,14 +14,33 @@
     turnstile: () => typeof window.turnstile?.render === 'function',
   },
 
-  // widget finds a widget's element, its fields in the element or its form, and the token in them
+  // the widgets' script urls, as their vendors document them
+  urls: {
+    recaptcha: /^https:\/\/www\.(google\.com|recaptcha\.net)\/recaptcha\/(api|enterprise)\.js/,
+    hcaptcha: /^https:\/\/js\.hcaptcha\.com\/1\/api\.js/,
+    turnstile: /^https:\/\/challenges\.cloudflare\.com\/turnstile\/v0\/api\.js/,
+  },
+
+  // failed says the widget's script won't run, e.g. it's blocked. The page's load event waits for
+  // the scripts it asked for before it, so one of them that didn't run by now failed.
+  failed(kind) {
+    const load = performance.getEntriesByType('navigation')[0]?.loadEventStart;
+    if (!load || this.loaded[kind]?.()) return false;
+
+    return performance.getEntriesByType('resource').some(e => e.initiatorType === 'script' && e.startTime < load && this.urls[kind]?.test(e.name));
+  },
+
+  // widget finds a widget's element, its fields in the element or its form, and the token in them.
+  // A widget on a button has its fields next to it, in its form or its parent.
   widget(xpath, fields) {
     const el = xpath ? document.evaluate(xpath, document, null, XPathResult.FIRST_ORDERED_NODE_TYPE, null).singleNodeValue : null;
-    const holder = el?.closest('form') ?? el;
+    const bound = !!el?.matches('button, input');
+    const holder = el?.closest('form') ?? (bound ? el.parentElement : el);
     const inputs = holder ? (fields ?? []).flatMap(name => [...holder.querySelectorAll(`[name="${CSS.escape(name)}"]`)]) : [];
 
     return {
       el,
+      bound,
       inputs,
       token: inputs.find(f => f.value)?.value ?? '',
     };
@@ -34,11 +53,12 @@
     return this.seen.has(token) ? 'done' : 'solved';
   },
 
-  // state is the page's document, the status of Find's widgets and of the hooks' captchas. A widget
-  // is loading until its script renders it, or the page loads without its script.
+  // state is the page's document and scripts, the status of Find's widgets and of the hooks'
+  // captchas. A widget is loading until its script renders it, or its script failed.
   state(widgets) {
     return {
       doc: performance.timeOrigin,
+      scripts: [...document.querySelectorAll('script[src]')].map(s => s.getAttribute('src')),
       widgets: widgets.map(([xpath, fields, kind]) => {
         if (!xpath) return '';
 
@@ -46,12 +66,15 @@
         if (!w.el) return 'gone';
         if (this.seen.has(w.el)) return 'done';
         if (w.token) return this.status(w.token);
+        if (this.failed(kind)) return '';
 
         const loaded = this.loaded[kind]?.() ?? false;
-        const complete = document.readyState === 'complete';
-        if (!fields?.length) return loaded || complete ? '' : 'loading';
+        if (!fields?.length) return loaded ? '' : 'loading';
 
-        return w.inputs.some(f => w.el.contains(f)) || (!loaded && complete) ? '' : 'loading';
+        // only its script puts a button's fields next to it
+        const rendered = w.bound ? loaded && w.inputs.length > 0 : w.inputs.some(f => w.el.contains(f));
+
+        return rendered ? '' : 'loading';
       }),
       hooked: this.hooks?.captchas().map(({ token, ...c }) => ({ ...c, status: this.status(token) })) ?? null,
     };
