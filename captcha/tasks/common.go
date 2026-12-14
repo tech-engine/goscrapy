@@ -5,10 +5,20 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
+	"net"
+	"net/http"
 	"net/url"
+	"slices"
 	"strconv"
 
 	"github.com/tech-engine/goscrapy/captcha"
+)
+
+// the cookies that pass a challenge
+const (
+	cfClearance = "cf_clearance"
+	awsWAFToken = "aws-waf-token"
 )
 
 // recaptcha is a reCAPTCHA task, the four services name its fields alike
@@ -112,6 +122,38 @@ func proxyOf(site captcha.Site, send bool) (*proxy, error) {
 	}, nil
 }
 
+// clearanceProxy is the page's proxy for a CloudflareChallenge, always sent, its cookie only works
+// from the IP it was solved from
+func clearanceProxy(site captcha.Site) (*proxy, error) {
+	p, err := proxyOf(site, true)
+	if err != nil {
+		return nil, err
+	}
+
+	if p == nil {
+		return nil, fmt.Errorf("%w, a Cloudflare challenge needs the page's proxy", captcha.ErrInvalidTask)
+	}
+
+	return p, nil
+}
+
+// url is p as one string, e.g. http://user:pass@1.2.3.4:8080
+func (p *proxy) url() string {
+	u := url.URL{
+		Scheme: p.Type,
+		Host:   net.JoinHostPort(p.Address, strconv.Itoa(p.Port)),
+	}
+
+	switch {
+	case p.Password != "":
+		u.User = url.UserPassword(p.Login, p.Password)
+	case p.Login != "":
+		u.User = url.User(p.Login)
+	}
+
+	return u.String()
+}
+
 // minScore is the lowest of a service's scores that's at least lowest
 func minScore(lowest float64, scores ...float64) (float64, error) {
 	for _, s := range scores {
@@ -152,6 +194,30 @@ func solution(t captcha.Task, raw json.RawMessage) (captcha.Solution, error) {
 
 	if sol.Token == "" && sol.Text == "" {
 		return captcha.Solution{}, errors.New("the solution has no answer")
+	}
+
+	return sol, nil
+}
+
+// cookies is a solution with the cookies a service answered, by name, and its user agent
+func cookies(named map[string]string, userAgent string) (captcha.Solution, error) {
+	sol := captcha.Solution{
+		UserAgent: userAgent,
+	}
+
+	for _, name := range slices.Sorted(maps.Keys(named)) {
+		if named[name] == "" {
+			continue
+		}
+
+		sol.Cookies = append(sol.Cookies, &http.Cookie{
+			Name:  name,
+			Value: named[name],
+		})
+	}
+
+	if len(sol.Cookies) == 0 {
+		return captcha.Solution{}, errors.New("the solution has no cookies")
 	}
 
 	return sol, nil

@@ -195,6 +195,42 @@ func TestSolveAtOnce(t *testing.T) {
 	assert.Equal(t, []string{"createTask"}, a.methods())
 }
 
+func TestSolveChallenge(t *testing.T) {
+	// without proxy=true
+	s, a := serve(t, fast{capSolver{}}, "key=k", map[string][]reply{
+		"createTask": {
+			ok(`{"errorId":0,"taskId":"id"}`),
+		},
+		"getTaskResult": {
+			ok(`{"errorId":0,"status":"ready","solution":{"cookies":{"cf_clearance":"cf"},"token":"cf","userAgent":"ua"}}`),
+		},
+	})
+
+	sol, err := s.Solve(t.Context(), captcha.CloudflareChallenge{
+		Site: site,
+		HTML: []byte("<html></html>"),
+	})
+	require.NoError(t, err)
+
+	assert.Equal(t, captcha.Solution{
+		ID:        `"id"`,
+		UserAgent: "ua",
+		Cookies: []*http.Cookie{
+			{
+				Name:  "cf_clearance",
+				Value: "cf",
+			},
+		},
+	}, sol)
+
+	a.mu.Lock()
+	task := a.calls[0].body["task"].(map[string]any)
+	a.mu.Unlock()
+
+	// the cookie only works from the page's IP, so its proxy goes all the same
+	assert.Equal(t, site.Proxy, task["proxy"])
+}
+
 func TestSolveErrors(t *testing.T) {
 	tests := []struct {
 		name    string

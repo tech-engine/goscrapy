@@ -23,6 +23,25 @@ type turnstileMetadata struct {
 	CData  string `json:"cdata,omitzero"`
 }
 
+// the challenge tasks take the proxy as one string
+type capSolverCloudflare struct {
+	Type       string `json:"type"`
+	WebsiteURL string `json:"websiteURL"`
+	Proxy      string `json:"proxy"`
+	UserAgent  string `json:"userAgent,omitzero"`
+	HTML       string `json:"html,omitzero"`
+}
+
+type capSolverAWSWAF struct {
+	Type           string `json:"type"`
+	WebsiteURL     string `json:"websiteURL"`
+	AWSKey         string `json:"awsKey,omitzero"`
+	AWSIV          string `json:"awsIv,omitzero"`
+	AWSContext     string `json:"awsContext,omitzero"`
+	AWSChallengeJS string `json:"awsChallengeJS,omitzero"`
+	Proxy          string `json:"proxy,omitzero"`
+}
+
 func (capSolver) Host() string {
 	return "api.capsolver.com"
 }
@@ -105,6 +124,44 @@ func (capSolver) Task(t captcha.Task, send bool) (any, error) {
 
 	case captcha.Image:
 		return imageTask(t), nil
+
+	case captcha.CloudflareChallenge:
+		p, err := clearanceProxy(t.Site)
+		if err != nil {
+			return nil, err
+		}
+
+		return capSolverCloudflare{
+			Type:       "AntiCloudflareTask",
+			WebsiteURL: t.URL,
+			Proxy:      p.url(),
+			UserAgent:  t.UserAgent,
+			HTML:       string(t.HTML),
+		}, nil
+
+	case captcha.AWSWAF:
+		p, err := proxyOf(t.Site, send)
+		if err != nil {
+			return nil, err
+		}
+
+		// it can do with the URL alone, the rest helps
+		task := capSolverAWSWAF{
+			Type:           "AntiAwsWafTask",
+			WebsiteURL:     t.URL,
+			AWSKey:         t.Key,
+			AWSIV:          t.IV,
+			AWSContext:     t.Context,
+			AWSChallengeJS: t.ChallengeScript,
+		}
+
+		if p == nil {
+			task.Type += "ProxyLess"
+		} else {
+			task.Proxy = p.url()
+		}
+
+		return task, nil
 	}
 
 	return nil, unsupported(t)
@@ -120,6 +177,34 @@ func apiURL(host string) string {
 }
 
 func (capSolver) Solution(t captcha.Task, raw json.RawMessage) (captcha.Solution, error) {
+	switch t.(type) {
+	case captcha.CloudflareChallenge:
+		var a struct {
+			Cookies   map[string]string `json:"cookies"`
+			UserAgent string            `json:"userAgent"`
+		}
+
+		if err := json.Unmarshal(raw, &a); err != nil {
+			return captcha.Solution{}, fmt.Errorf("solution: %w", err)
+		}
+
+		return cookies(a.Cookies, a.UserAgent)
+
+	case captcha.AWSWAF:
+		var a struct {
+			// the aws-waf-token
+			Cookie string `json:"cookie"`
+		}
+
+		if err := json.Unmarshal(raw, &a); err != nil {
+			return captcha.Solution{}, fmt.Errorf("solution: %w", err)
+		}
+
+		return cookies(map[string]string{
+			awsWAFToken: a.Cookie,
+		}, "")
+	}
+
 	return solution(t, raw)
 }
 
