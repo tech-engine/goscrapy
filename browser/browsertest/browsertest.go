@@ -234,6 +234,17 @@ func Run(t *testing.T, dsn string) {
 		s.expect(t, resp, ".status", "not found")
 	})
 
+	t.Run("SelfNavigation", func(t *testing.T) {
+		t.Parallel()
+		// the status and headers of the page it ends on, not of the first
+		resp, _ := s.render(t, browser.Steps().WaitFor("#method"), s.request("/challenge"))
+		challenge := resp.Header().Get("X-Challenge")
+		if resp.StatusCode() != http.StatusOK || challenge != "" {
+			t.Errorf("got %d with X-Challenge %q, want 200 without", resp.StatusCode(), challenge)
+		}
+		s.expect(t, resp, "#method", http.MethodGet)
+	})
+
 	t.Run("Timeout", func(t *testing.T) {
 		t.Parallel()
 		start := time.Now()
@@ -557,6 +568,11 @@ func (s *suite) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			html.EscapeString(r.Method), html.EscapeString(r.Header.Get("Content-Type")), html.EscapeString(r.Header.Get("Origin")), html.EscapeString(string(body))))
 	case "/missing":
 		writePage(w, http.StatusNotFound, `<p class="status">not found</p>`)
+	case "/challenge":
+		// sends a form once loaded, as a challenge page does once passed
+		w.Header().Set("X-Challenge", "1")
+		writePage(w, http.StatusForbidden, `<form id="pass" method="post" action="/see-other"></form>
+<script>setTimeout(() => document.getElementById("pass").submit(), 100)</script>`)
 	case "/slow":
 		select {
 		case <-r.Context().Done():
