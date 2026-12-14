@@ -17,6 +17,13 @@
 // In a render Solve does it all, With also hooks the captchas a page sets up in its own js:
 //
 //	var loginPage = captcha.With(browser.Steps()).Type("#user", "me").Run(captcha.Solve).Click("#login")
+//
+// Clearance is a middleware that passes Cloudflare and AWS WAF challenges in plain HTTP, add it first:
+//
+//	var MIDDLEWARES = []middlewaremanager.Middleware{
+//		captcha.Clearance(),
+//		middlewares.Retry(),
+//	}
 package captcha
 
 import (
