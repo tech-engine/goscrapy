@@ -2,6 +2,7 @@ package captcha
 
 import (
 	"fmt"
+	"net/http"
 	"net/url"
 	"strings"
 
@@ -64,16 +65,22 @@ type params struct {
 // Find finds the captchas in a page from the markup their vendors document, so it works on any
 // response, plain HTTP or a render's. FindPage also finds the ones a page sets up in its own js.
 func Find(resp core.IResponseReader) []Widget {
-	var site Site
-	if req := resp.Request(); req != nil {
-		site = Site{
-			URL:       req.URL.String(),
-			UserAgent: req.Header.Get("User-Agent"),
-		}
-		site.Proxy, _ = core.ExtractCtxValue(req.Context(), "GOSProxy").(string)
+	return find(resp, siteOf(resp.Request()), recaptchaScripts(resp.Css("script[src]").Attr("src")))
+}
+
+// siteOf is req's Site, its URL, user agent and proxy
+func siteOf(req *http.Request) Site {
+	if req == nil {
+		return Site{}
 	}
 
-	return find(resp, site, recaptchaScripts(resp.Css("script[src]").Attr("src")))
+	site := Site{
+		URL:       req.URL.String(),
+		UserAgent: req.Header.Get("User-Agent"),
+	}
+	site.Proxy, _ = core.ExtractCtxValue(req.Context(), "GOSProxy").(string)
+
+	return site
 }
 
 func find(resp core.IResponseReader, site Site, rc recaptchaPage) []Widget {

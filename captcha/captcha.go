@@ -22,6 +22,7 @@ package captcha
 import (
 	"context"
 	"errors"
+	"net/http"
 )
 
 // Errors a solver returns, wrapped with the service's own message. The first four are permanent,
@@ -98,6 +99,26 @@ type Image struct {
 	Body []byte
 }
 
+// CloudflareChallenge is a Cloudflare challenge page, solved for a cf_clearance cookie. The cookie
+// only works from the IP it was solved from, so it's always solved through the page's proxy.
+type CloudflareChallenge struct {
+	Site
+	// the page's html, some services need it
+	HTML []byte
+}
+
+// AWSWAF is an AWS WAF challenge or captcha, solved for an aws-waf-token cookie
+type AWSWAF struct {
+	Site
+	// from the page's window.gokuProps
+	Key     string
+	IV      string
+	Context string
+	// the URLs of the page's challenge.js and captcha.js
+	ChallengeScript string
+	CaptchaScript   string
+}
+
 func (RecaptchaV2) Kind() string {
 	return "recaptcha_v2"
 }
@@ -118,6 +139,14 @@ func (Image) Kind() string {
 	return "image"
 }
 
+func (CloudflareChallenge) Kind() string {
+	return "cloudflare_challenge"
+}
+
+func (AWSWAF) Kind() string {
+	return "aws_waf"
+}
+
 // Solution is what a solver answered
 type Solution struct {
 	// the service's id for the task, Report sends it back
@@ -128,6 +157,8 @@ type Solution struct {
 	Text string
 	// the user agent the service solved with, if it says
 	UserAgent string
+	// the cookies that pass a challenge, e.g. cf_clearance
+	Cookies []*http.Cookie
 	// the answer to a task of another kind, e.g. a third party's
 	Answer any
 }
