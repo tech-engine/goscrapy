@@ -359,8 +359,10 @@ func (p *Page) response(ctx context.Context) (*http.Response, error) {
 		return nil, fmt.Errorf("browser: cookies: %w", err)
 	}
 
-	// the status and headers of the last document, a script may have navigated
-	doc := p.doc
+	doc, err := p.document()
+	if err != nil {
+		return nil, fmt.Errorf("browser: document: %w", err)
+	}
 
 	// the body is the DOM as text, not what the server encoded
 	header := doc.Header.Clone()
@@ -401,6 +403,25 @@ func (p *Page) response(ctx context.Context) (*http.Response, error) {
 		ContentLength: int64(len(html)),
 		Request:       r,
 	}, nil
+}
+
+// document is the main document's response now, the page may have navigated by itself
+func (p *Page) document() (*Document, error) {
+	dt, ok := p.driver.(DocumentTracker)
+	if !ok {
+		return p.doc, nil
+	}
+
+	doc, err := dt.Document(p.ctx)
+	if err != nil {
+		return nil, err
+	}
+
+	if doc == nil {
+		return p.doc, nil
+	}
+
+	return doc, nil
 }
 
 // acquire returns the backend, opened on first use, and the session of the jar and proxy, nil

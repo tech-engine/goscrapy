@@ -50,6 +50,8 @@ type fakeDriver struct {
 	hook func(ctx context.Context, call string) error
 	// pages with only the PageDriver methods, like a driver older than InitScripter and URLBlocker
 	basic bool
+	// what Document fails with
+	docErr error
 }
 
 func (d *fakeDriver) Open(ctx context.Context) (Backend, error) {
@@ -114,6 +116,8 @@ type fakePage struct {
 	cookie string
 	method string
 	body   []byte
+	// the main document, clicking #pass navigates to another and #blank to one without a response
+	doc *Document
 }
 
 func (p *fakePage) call(ctx context.Context, call string) error {
@@ -135,11 +139,14 @@ func (p *fakePage) Navigate(ctx context.Context, method, u string, header http.H
 	}
 
 	status := http.StatusOK
-	if strings.HasSuffix(u, "/created") {
+	switch {
+	case strings.HasSuffix(u, "/created"):
 		status = http.StatusCreated
+	case strings.HasSuffix(u, "/challenge"):
+		status = http.StatusForbidden
 	}
 
-	return &Document{
+	p.doc = &Document{
 		Status: status,
 		Header: http.Header{
 			"Content-Encoding": {"gzip"},
@@ -147,7 +154,9 @@ func (p *fakePage) Navigate(ctx context.Context, method, u string, header http.H
 			"Content-Type":     {"text/html"},
 			"X-Server":         {"fake"},
 		},
-	}, nil
+	}
+
+	return p.doc, nil
 }
 
 func (p *fakePage) WaitVisible(ctx context.Context, sel string) error {
@@ -167,6 +176,18 @@ func (p *fakePage) Visible(ctx context.Context, sel string) (bool, error) {
 }
 
 func (p *fakePage) Click(ctx context.Context, sel string) error {
+	switch sel {
+	case "#pass":
+		p.doc = &Document{
+			Status: http.StatusOK,
+			Header: http.Header{
+				"X-Server": {"passed"},
+			},
+		}
+	case "#blank":
+		p.doc = nil
+	}
+
 	return p.call(ctx, "click "+sel)
 }
 
@@ -219,6 +240,14 @@ func (p *fakePage) AddInitScript(ctx context.Context, js string) error {
 
 func (p *fakePage) BlockURLs(ctx context.Context, globs []string) error {
 	return p.call(ctx, "block_url "+strings.Join(globs, " "))
+}
+
+func (p *fakePage) Document(ctx context.Context) (*Document, error) {
+	if p.d.docErr != nil {
+		return nil, p.d.docErr
+	}
+
+	return p.doc, nil
 }
 
 func (p *fakePage) Close() error {
@@ -340,6 +369,7 @@ func TestRenderNoSpec(t *testing.T) {
 	assert.Equal(t, []string{"navigate http://example.com/start goscrapy", "html"}, d.pages[0].calls)
 	assert.Nil(t, d.pages[0].opts.Capture)
 }
+
 
 func TestUnsupported(t *testing.T) {
 	d := &fakeDriver{}
@@ -623,6 +653,41 @@ func TestRunScript(t *testing.T) {
 	_, err = send(t.Context(), p, Steps().Run(failingScript).Render(newRequest()))
 	assert.ErrorContains(t, err, "browser: step 1 run: not yet")
 	assert.False(t, core.IsPermanent(err))
+}
+
+func TestDocument(t *testing.T) {
+	d := &fakeDriver{}
+	p := New(d, nil)
+	defer p.Close()
+
+	challenge := func(spec Spec) *core.Request {
+		return spec.Render(newRequest().Url("http://example.com/challenge"))
+	}
+
+	// the challenge passed and the page went on by itself
+	resp, err := send(t.Context(), p, challenge(Steps().Click("#pass")))
+	require.NoError(t, err)
+	assert.Equal(t, http.StatusOK, resp.StatusCode)
+	assert.Equal(t, "passed", resp.Header.Get("X-Server"))
+
+	// a document without a response has the last Navigate's
+	resp, err = send(t.Context(), p, challenge(Steps().Click("#pass").Click("#blank")))
+	require.NoError(t, err)
+	assert.Equal(t, http.StatusForbidden, resp.StatusCode)
+
+	d.docErr = errors.New("page closed")
+	_, err = send(t.Context(), p, challenge(Steps()))
+	assert.ErrorContains(t, err, "browser: document: page closed")
+
+	// a driver that doesn't follow it has the last Navigate's
+	d = &fakeDriver{basic: true}
+	p = New(d, nil)
+	defer p.Close()
+
+	resp, err = send(t.Context(), p, challenge(Steps().Click("#pass")))
+	require.NoError(t, err)
+	assert.Equal(t, http.StatusForbidden, resp.StatusCode)
+	assert.Equal(t, "fake", resp.Header.Get("X-Server"))
 }
 
 func snapshotScript(ctx context.Context, p *Page) error {
