@@ -183,6 +183,7 @@ func (b *backend) NewPage(ctx context.Context, opts browser.PageOptions) (browse
 		inflight: make(map[network.RequestID]struct{}),
 		pending:  make(map[network.RequestID]*captured),
 		answered: make(map[fetch.RequestID]struct{}),
+		docs:     make(map[cdproto.LoaderID]*network.Response),
 	}
 
 	for _, t := range opts.Block {
@@ -280,6 +281,11 @@ type page struct {
 	answered map[fetch.RequestID]struct{}
 	nav      *nav
 	blockURL []string
+	// document responses by loader. A child frame's go once it commits them, the main frame's stay
+	// for the back-forward cache, which brings a document back with its loader.
+	docs map[cdproto.LoaderID]*network.Response
+	// the main document's loader
+	loader cdproto.LoaderID
 }
 
 // nav is a navigation with a method other than GET or a body. Chrome navigates with a GET,
@@ -347,6 +353,12 @@ func (p *page) onEvent(ev any) {
 		p.activity = time.Now()
 		p.mu.Unlock()
 	case *network.EventResponseReceived:
+		if ev.Type == network.ResourceTypeDocument {
+			p.mu.Lock()
+			p.docs[ev.LoaderID] = ev.Response
+			p.mu.Unlock()
+		}
+
 		if p.capture != nil && p.capture(ev.Response.URL) {
 			p.mu.Lock()
 			p.pending[ev.RequestID] = &captured{Captured: browser.Captured{
@@ -356,6 +368,14 @@ func (p *page) onEvent(ev any) {
 			}}
 			p.mu.Unlock()
 		}
+	case *cdppage.EventFrameNavigated:
+		p.mu.Lock()
+		if ev.Frame.ParentID == "" {
+			p.loader = ev.Frame.LoaderID
+		} else {
+			delete(p.docs, ev.Frame.LoaderID)
+		}
+		p.mu.Unlock()
 	case *network.EventLoadingFinished:
 		p.finish(ev.RequestID, true)
 	case *network.EventLoadingFailed:
@@ -601,6 +621,21 @@ func (p *page) Navigate(ctx context.Context, method, u string, header http.Heade
 	return &browser.Document{Status: int(resp.Status), Header: httpHeader(resp.Headers)}, nil
 }
 
+func (p *page) Document(ctx context.Context) (*browser.Document, error) {
+	p.mu.Lock()
+	resp := p.docs[p.loader]
+	p.mu.Unlock()
+
+	if resp == nil {
+		return nil, nil
+	}
+
+	return &browser.Document{
+		Status: int(resp.Status),
+		Header: httpHeader(resp.Headers),
+	}, nil
+}
+
 func (p *page) WaitVisible(ctx context.Context, sel string) error {
 	_, err := run(ctx, p, chromedp.WaitVisible(chromedp.CSS(sel)))
 	return err
@@ -772,6 +807,7 @@ func httpHeader(h network.Headers) http.Header {
 }
 
 var (
-	_ browser.InitScripter = (*page)(nil)
-	_ browser.URLBlocker   = (*page)(nil)
+	_ browser.InitScripter    = (*page)(nil)
+	_ browser.URLBlocker      = (*page)(nil)
+	_ browser.DocumentTracker = (*page)(nil)
 )

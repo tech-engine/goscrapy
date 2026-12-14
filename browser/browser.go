@@ -356,7 +356,16 @@ type resultKey struct{}
 
 // ResultFrom returns what the render kept, ok is false for a response that wasn't rendered
 func ResultFrom(resp core.IResponseReader) (*Result, bool) {
-	req := resp.Request()
+	return resultOf(resp.Request())
+}
+
+// Rendered reports whether resp is a render's, e.g. for a middleware that leaves renders alone
+func Rendered(resp *http.Response) bool {
+	_, ok := resultOf(resp.Request)
+	return ok
+}
+
+func resultOf(req *http.Request) (*Result, bool) {
 	if req == nil {
 		return nil, false
 	}

@@ -84,6 +84,14 @@ type URLBlocker interface {
 	BlockURLs(ctx context.Context, globs []string) error
 }
 
+// DocumentTracker is a PageDriver that follows the main document, also when the page navigates by
+// itself, e.g. a challenge page that reloads once passed. A render has the status and headers of the
+// document it ends on, without it the last Navigate's.
+type DocumentTracker interface {
+	// Document returns the main document's response, nil for a document that has none, e.g. about:blank
+	Document(ctx context.Context) (*Document, error)
+}
+
 // Document is the main document's response
 type Document struct {
 	Status int
