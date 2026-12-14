@@ -35,6 +35,8 @@ type passSolver struct {
 	// when set, a solve waits until it's closed
 	hold chan struct{}
 	err  error
+	// solves with its own user agent, not the page's
+	own string
 	// the site rejects every cookie
 	reject bool
 	// the first request to /cf/slow closes slow and is held until release is closed
@@ -72,7 +74,7 @@ func (s *passSolver) Solve(ctx context.Context, t Task) (Solution, error) {
 	s.solves++
 	n := s.solves
 	s.tasks = append(s.tasks, t)
-	hold, err := s.hold, s.err
+	hold, err, own := s.hold, s.err, s.own
 	s.mu.Unlock()
 
 	if hold != nil {
@@ -87,7 +89,7 @@ func (s *passSolver) Solve(ctx context.Context, t Task) (Solution, error) {
 		return Solution{}, err
 	}
 
-	ua := cmp.Or(site.UserAgent, "solver-agent")
+	ua := cmp.Or(own, site.UserAgent, "solver-agent")
 	value := fmt.Sprintf("pass-%d", n)
 	s.issue(value, ua)
 
@@ -336,6 +338,16 @@ func TestClearance(t *testing.T) {
 		req.Header.Set("User-Agent", "other-agent")
 
 		resp, err = rt.RoundTrip(req)
+		passed(t, resp, err)
+		assert.Equal(t, 1, s.count())
+	})
+
+	t.Run("SolverAgent", func(t *testing.T) {
+		s, rt := newClearance(t)
+		s.own = "solver-agent"
+
+		// the service solved with its own, the request's would be refused
+		resp, err := rt.RoundTrip(newRequest(t, http.MethodGet, "/aws/a", "", nil))
 		passed(t, resp, err)
 		assert.Equal(t, 1, s.count())
 	})

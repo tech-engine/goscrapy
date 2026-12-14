@@ -14,6 +14,10 @@
 // from the page's IP. A host sends the calls there instead of the service's own API, e.g.
 // capsolver://api-stable.capsolver.com?key=XXX. Another service with this API is a Dialect,
 // see Register.
+//
+// A CloudflareChallenge works with CapSolver and CapMonster, an AWSWAF with those and
+// Anti-Captcha. A CloudflareChallenge always sends the page's proxy, its cookie only works from
+// the IP it was solved from.
 package tasks
 
 import (

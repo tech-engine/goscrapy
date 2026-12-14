@@ -2,6 +2,7 @@ package tasks
 
 import (
 	"encoding/json"
+	"net/http"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -20,6 +21,30 @@ var noProxy = captcha.Site{
 	URL:       site.URL,
 	UserAgent: site.UserAgent,
 }
+
+// a challenge page, and as base64
+const (
+	challengePage    = "<html>challenge</html>"
+	challengePage64  = "PGh0bWw+Y2hhbGxlbmdlPC9odG1sPg=="
+	challengeProxy   = `"proxy":"http://user:pass@1.2.3.4:8080"`
+	challengeScripts = `"challengeScript":"https://t.awswaf.com/challenge.js","captchaScript":"https://c.awswaf.com/captcha.js"`
+)
+
+var (
+	cloudflare = captcha.CloudflareChallenge{
+		Site: site,
+		HTML: []byte(challengePage),
+	}
+
+	aws = captcha.AWSWAF{
+		Site:            site,
+		Key:             "k",
+		IV:              "iv",
+		Context:         "c",
+		ChallengeScript: "https://t.awswaf.com/challenge.js",
+		CaptchaScript:   "https://c.awswaf.com/captcha.js",
+	}
+)
 
 func TestTasks(t *testing.T) {
 	tests := []struct {
@@ -437,6 +462,142 @@ func TestTasks(t *testing.T) {
 			},
 			err: captcha.ErrUnsupported,
 		},
+
+		// challenges
+		{
+			name: "twocaptcha cloudflare",
+			d:    twoCaptcha{},
+			task: cloudflare,
+			err:  captcha.ErrUnsupported,
+		},
+		{
+			name: "twocaptcha aws",
+			d:    twoCaptcha{},
+			task: aws,
+			err:  captcha.ErrUnsupported,
+		},
+		{
+			// the proxy goes without proxy=true
+			name: "capsolver cloudflare",
+			d:    capSolver{},
+			task: cloudflare,
+			want: `{"type":"AntiCloudflareTask","websiteURL":"https://example.com/login",` + challengeProxy + `,` + uaJSON + `,"html":"` + challengePage + `"}`,
+		},
+		{
+			name: "capsolver cloudflare, the page has no proxy",
+			d:    capSolver{},
+			task: captcha.CloudflareChallenge{
+				Site: noProxy,
+				HTML: []byte(challengePage),
+			},
+			err: captcha.ErrInvalidTask,
+		},
+		{
+			name: "capsolver aws",
+			d:    capSolver{},
+			task: aws,
+			want: `{"type":"AntiAwsWafTaskProxyLess","websiteURL":"https://example.com/login","awsKey":"k","awsIv":"iv","awsContext":"c","awsChallengeJS":"https://t.awswaf.com/challenge.js"}`,
+		},
+		{
+			name: "capsolver aws with proxy, the url alone",
+			d:    capSolver{},
+			task: captcha.AWSWAF{
+				Site: site,
+			},
+			send: true,
+			want: `{"type":"AntiAwsWafTask","websiteURL":"https://example.com/login",` + challengeProxy + `}`,
+		},
+		{
+			name: "capmonster cloudflare",
+			d:    capMonster{},
+			task: cloudflare,
+			want: `{"type":"TurnstileTask","websiteURL":"https://example.com/login","websiteKey":"xxxxxx","cloudflareTaskType":"cf_clearance","htmlPageBase64":"` + challengePage64 + `",` + uaJSON + `,` + proxyJSON + `}`,
+		},
+		{
+			name: "capmonster cloudflare without the page",
+			d:    capMonster{},
+			task: captcha.CloudflareChallenge{
+				Site: site,
+			},
+			err: captcha.ErrInvalidTask,
+		},
+		{
+			name: "capmonster cloudflare without a user agent",
+			d:    capMonster{},
+			task: captcha.CloudflareChallenge{
+				Site: captcha.Site{
+					URL:   site.URL,
+					Proxy: site.Proxy,
+				},
+				HTML: []byte(challengePage),
+			},
+			err: captcha.ErrInvalidTask,
+		},
+		{
+			name: "capmonster cloudflare, the page has no proxy",
+			d:    capMonster{},
+			task: captcha.CloudflareChallenge{
+				Site: noProxy,
+				HTML: []byte(challengePage),
+			},
+			err: captcha.ErrInvalidTask,
+		},
+		{
+			name: "capmonster aws",
+			d:    capMonster{},
+			task: aws,
+			want: `{"type":"AmazonTask","websiteURL":"https://example.com/login","websiteKey":"k","context":"c","iv":"iv",` + challengeScripts + `,"cookieSolution":true}`,
+		},
+		{
+			// context and iv go empty
+			name: "capmonster aws with proxy, challenge.js alone",
+			d:    capMonster{},
+			task: captcha.AWSWAF{
+				Site:            site,
+				ChallengeScript: "https://t.awswaf.com/challenge.js",
+			},
+			send: true,
+			want: `{"type":"AmazonTask","websiteURL":"https://example.com/login","context":"","iv":"","challengeScript":"https://t.awswaf.com/challenge.js","cookieSolution":true,` + proxyJSON + `}`,
+		},
+		{
+			name: "capmonster aws without challenge.js",
+			d:    capMonster{},
+			task: captcha.AWSWAF{
+				Site:    site,
+				Key:     "k",
+				IV:      "iv",
+				Context: "c",
+			},
+			err: captcha.ErrInvalidTask,
+		},
+		{
+			name: "anticaptcha cloudflare",
+			d:    antiCaptcha{},
+			task: cloudflare,
+			err:  captcha.ErrUnsupported,
+		},
+		{
+			name: "anticaptcha aws",
+			d:    antiCaptcha{},
+			task: aws,
+			want: `{"type":"AmazonTaskProxyless","websiteURL":"https://example.com/login","websiteKey":"k","iv":"iv","context":"c",` + challengeScripts + `}`,
+		},
+		{
+			name: "anticaptcha aws with proxy",
+			d:    antiCaptcha{},
+			task: aws,
+			send: true,
+			want: `{"type":"AmazonTask","websiteURL":"https://example.com/login","websiteKey":"k","iv":"iv","context":"c",` + challengeScripts + `,` + proxyJSON + `}`,
+		},
+		{
+			name: "anticaptcha aws without gokuProps",
+			d:    antiCaptcha{},
+			task: captcha.AWSWAF{
+				Site:            site,
+				ChallengeScript: "https://t.awswaf.com/challenge.js",
+			},
+			err: captcha.ErrInvalidTask,
+		},
 	}
 
 	for _, tt := range tests {
@@ -541,6 +702,44 @@ func TestProxyOf(t *testing.T) {
 	assert.Nil(t, p)
 }
 
+func TestProxyURL(t *testing.T) {
+	tests := []struct {
+		proxy string
+		want  string
+	}{
+		{
+			proxy: "http://user:pass@1.2.3.4:8080",
+			want:  "http://user:pass@1.2.3.4:8080",
+		},
+		{
+			proxy: "socks5h://u:p@1.2.3.4",
+			want:  "socks5://u:p@1.2.3.4:1080",
+		},
+		{
+			proxy: "http://user:p%40ss@[::1]:3128",
+			want:  "http://user:p%40ss@[::1]:3128",
+		},
+		{
+			proxy: "http://user@1.2.3.4:8080",
+			want:  "http://user@1.2.3.4:8080",
+		},
+		{
+			proxy: "https://1.2.3.4",
+			want:  "https://1.2.3.4:443",
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.proxy, func(t *testing.T) {
+			p, err := proxyOf(captcha.Site{
+				Proxy: tt.proxy,
+			}, true)
+			require.NoError(t, err)
+			assert.Equal(t, tt.want, p.url())
+		})
+	}
+}
+
 func TestSolution(t *testing.T) {
 	tests := []struct {
 		name string
@@ -592,6 +791,133 @@ func TestSolution(t *testing.T) {
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			sol, err := solution(tt.task, json.RawMessage(tt.raw))
+			if tt.err {
+				assert.Error(t, err)
+				return
+			}
+
+			require.NoError(t, err)
+			assert.Equal(t, tt.want, sol)
+		})
+	}
+}
+
+func TestCookieSolutions(t *testing.T) {
+	tests := []struct {
+		name string
+		d    Dialect
+		task captcha.Task
+		raw  string
+		want captcha.Solution
+		err  bool
+	}{
+		{
+			name: "capsolver cloudflare",
+			d:    capSolver{},
+			task: cloudflare,
+			raw:  `{"cookies":{"cf_clearance":"cf"},"token":"cf","userAgent":"ua"}`,
+			want: captcha.Solution{
+				UserAgent: "ua",
+				Cookies: []*http.Cookie{
+					{
+						Name:  "cf_clearance",
+						Value: "cf",
+					},
+				},
+			},
+		},
+		{
+			name: "capsolver aws",
+			d:    capSolver{},
+			task: aws,
+			raw:  `{"cookie":"tok"}`,
+			want: captcha.Solution{
+				Cookies: []*http.Cookie{
+					{
+						Name:  "aws-waf-token",
+						Value: "tok",
+					},
+				},
+			},
+		},
+		{
+			name: "capmonster cloudflare",
+			d:    capMonster{},
+			task: cloudflare,
+			raw:  `{"cf_clearance":"cf","userAgent":"ua"}`,
+			want: captcha.Solution{
+				UserAgent: "ua",
+				Cookies: []*http.Cookie{
+					{
+						Name:  "cf_clearance",
+						Value: "cf",
+					},
+				},
+			},
+		},
+		{
+			name: "capmonster cloudflare, as its docs show",
+			d:    capMonster{},
+			task: cloudflare,
+			raw:  `{"cf_clearance":"cf"}`,
+			want: captcha.Solution{
+				Cookies: []*http.Cookie{
+					{
+						Name:  "cf_clearance",
+						Value: "cf",
+					},
+				},
+			},
+		},
+		{
+			name: "capmonster aws",
+			d:    capMonster{},
+			task: aws,
+			raw:  `{"cookies":{"aws-waf-token":"tok"},"userAgent":"ua"}`,
+			want: captcha.Solution{
+				UserAgent: "ua",
+				Cookies: []*http.Cookie{
+					{
+						Name:  "aws-waf-token",
+						Value: "tok",
+					},
+				},
+			},
+		},
+		{
+			name: "anticaptcha aws",
+			d:    antiCaptcha{},
+			task: aws,
+			raw:  `{"token":"tok","userAgent":"ua"}`,
+			want: captcha.Solution{
+				UserAgent: "ua",
+				Cookies: []*http.Cookie{
+					{
+						Name:  "aws-waf-token",
+						Value: "tok",
+					},
+				},
+			},
+		},
+		{
+			name: "capsolver cloudflare without cookies",
+			d:    capSolver{},
+			task: cloudflare,
+			raw:  `{"token":"cf","userAgent":"ua"}`,
+			err:  true,
+		},
+		{
+			name: "capmonster aws, no solution",
+			d:    capMonster{},
+			task: aws,
+			raw:  `null`,
+			err:  true,
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			sol, err := tt.d.Solution(tt.task, json.RawMessage(tt.raw))
 			if tt.err {
 				assert.Error(t, err)
 				return
@@ -669,6 +995,9 @@ func TestReports(t *testing.T) {
 		{antiCaptcha{}, v3, true, "reportCorrectRecaptcha"},
 		{antiCaptcha{}, img, false, "reportIncorrectImageCaptcha"},
 		{antiCaptcha{}, turnstile, false, ""},
+		{capMonster{}, cloudflare, false, ""},
+		{capMonster{}, aws, false, ""},
+		{antiCaptcha{}, aws, false, ""},
 	}
 
 	for _, tt := range tests {

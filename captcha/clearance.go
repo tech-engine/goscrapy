@@ -296,8 +296,9 @@ func (c *clearance) solve(ctx context.Context, t Task, site Site) (*pass, error)
 	}
 
 	return &pass{
-		cookies:   cookies,
-		userAgent: cmp.Or(site.UserAgent, sol.UserAgent),
+		cookies: cookies,
+		// the service's when it says, it may solve with its own
+		userAgent: cmp.Or(sol.UserAgent, site.UserAgent),
 	}, nil
 }
 

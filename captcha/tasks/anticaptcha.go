@@ -2,6 +2,7 @@ package tasks
 
 import (
 	"encoding/json"
+	"fmt"
 	"time"
 
 	"github.com/tech-engine/goscrapy/captcha"
@@ -17,6 +18,17 @@ type antiCaptchaTurnstile struct {
 	Action      string `json:"action,omitzero"`
 	CData       string `json:"cData,omitzero"`
 	ChlPageData string `json:"chlPageData,omitzero"`
+	*proxy
+}
+
+type antiCaptchaAmazon struct {
+	Type            string `json:"type"`
+	WebsiteURL      string `json:"websiteURL"`
+	WebsiteKey      string `json:"websiteKey"`
+	IV              string `json:"iv"`
+	Context         string `json:"context"`
+	CaptchaScript   string `json:"captchaScript,omitzero"`
+	ChallengeScript string `json:"challengeScript,omitzero"`
 	*proxy
 }
 
@@ -98,12 +110,55 @@ func (antiCaptcha) Task(t captcha.Task, send bool) (any, error) {
 
 	case captcha.Image:
 		return imageTask(t), nil
+
+	case captcha.AWSWAF:
+		if t.Key == "" || t.IV == "" || t.Context == "" {
+			return nil, fmt.Errorf("%w, AWS WAF needs the page's window.gokuProps", captcha.ErrInvalidTask)
+		}
+
+		p, err := proxyOf(t.Site, send)
+		if err != nil {
+			return nil, err
+		}
+
+		task := antiCaptchaAmazon{
+			Type:            "AmazonTask",
+			WebsiteURL:      t.URL,
+			WebsiteKey:      t.Key,
+			IV:              t.IV,
+			Context:         t.Context,
+			CaptchaScript:   t.CaptchaScript,
+			ChallengeScript: t.ChallengeScript,
+			proxy:           p,
+		}
+
+		if p == nil {
+			task.Type += "Proxyless"
+		}
+
+		return task, nil
 	}
 
 	return nil, unsupported(t)
 }
 
 func (antiCaptcha) Solution(t captcha.Task, raw json.RawMessage) (captcha.Solution, error) {
+	if _, ok := t.(captcha.AWSWAF); ok {
+		var a struct {
+			// the aws-waf-token
+			Token     string `json:"token"`
+			UserAgent string `json:"userAgent"`
+		}
+
+		if err := json.Unmarshal(raw, &a); err != nil {
+			return captcha.Solution{}, fmt.Errorf("solution: %w", err)
+		}
+
+		return cookies(map[string]string{
+			awsWAFToken: a.Token,
+		}, a.UserAgent)
+	}
+
 	return solution(t, raw)
 }
 

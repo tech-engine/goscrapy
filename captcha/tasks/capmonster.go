@@ -1,6 +1,7 @@
 package tasks
 
 import (
+	"encoding/base64"
 	"encoding/json"
 	"fmt"
 	"time"
@@ -18,10 +19,25 @@ type capMonsterTurnstile struct {
 	PageAction string `json:"pageAction,omitzero"`
 	// cData
 	Data string `json:"data,omitzero"`
-	// token on a challenge page, with its chlPageData
+	// token on a challenge page, with its chlPageData, or cf_clearance with the page
 	CloudflareTaskType string `json:"cloudflareTaskType,omitzero"`
 	PageData           string `json:"pageData,omitzero"`
+	HTMLPageBase64     string `json:"htmlPageBase64,omitzero"`
 	UserAgent          string `json:"userAgent,omitzero"`
+	*proxy
+}
+
+type capMonsterAmazon struct {
+	Type       string `json:"type"`
+	WebsiteURL string `json:"websiteURL"`
+	WebsiteKey string `json:"websiteKey,omitzero"`
+	// sent empty without gokuProps, as its docs say
+	Context         string `json:"context"`
+	IV              string `json:"iv"`
+	ChallengeScript string `json:"challengeScript"`
+	CaptchaScript   string `json:"captchaScript,omitzero"`
+	// answers the aws-waf-token cookie
+	CookieSolution bool `json:"cookieSolution"`
 	*proxy
 }
 
@@ -105,12 +121,89 @@ func (capMonster) Task(t captcha.Task, send bool) (any, error) {
 
 	case captcha.Image:
 		return imageTask(t), nil
+
+	case captcha.CloudflareChallenge:
+		p, err := clearanceProxy(t.Site)
+		if err != nil {
+			return nil, err
+		}
+
+		if len(t.HTML) == 0 {
+			return nil, fmt.Errorf("%w, a Cloudflare challenge needs the page", captcha.ErrInvalidTask)
+		}
+
+		// the one the page was loaded with
+		if t.UserAgent == "" {
+			return nil, fmt.Errorf("%w, a Cloudflare challenge needs the page's user agent", captcha.ErrInvalidTask)
+		}
+
+		return capMonsterTurnstile{
+			Type:       "TurnstileTask",
+			WebsiteURL: t.URL,
+			// any string, as its docs say
+			WebsiteKey:         "xxxxxx",
+			CloudflareTaskType: "cf_clearance",
+			HTMLPageBase64:     base64.StdEncoding.EncodeToString(t.HTML),
+			UserAgent:          t.UserAgent,
+			proxy:              p,
+		}, nil
+
+	case captcha.AWSWAF:
+		if t.ChallengeScript == "" {
+			return nil, fmt.Errorf("%w, AWS WAF needs the page's challenge.js", captcha.ErrInvalidTask)
+		}
+
+		p, err := proxyOf(t.Site, send)
+		if err != nil {
+			return nil, err
+		}
+
+		return capMonsterAmazon{
+			Type:            "AmazonTask",
+			WebsiteURL:      t.URL,
+			WebsiteKey:      t.Key,
+			Context:         t.Context,
+			IV:              t.IV,
+			ChallengeScript: t.ChallengeScript,
+			CaptchaScript:   t.CaptchaScript,
+			CookieSolution:  true,
+			proxy:           p,
+		}, nil
 	}
 
 	return nil, unsupported(t)
 }
 
 func (capMonster) Solution(t captcha.Task, raw json.RawMessage) (captcha.Solution, error) {
+	switch t.(type) {
+	case captcha.CloudflareChallenge:
+		var a struct {
+			CfClearance string `json:"cf_clearance"`
+			// not in its docs, but it answers it
+			UserAgent string `json:"userAgent"`
+		}
+
+		if err := json.Unmarshal(raw, &a); err != nil {
+			return captcha.Solution{}, fmt.Errorf("solution: %w", err)
+		}
+
+		return cookies(map[string]string{
+			cfClearance: a.CfClearance,
+		}, a.UserAgent)
+
+	case captcha.AWSWAF:
+		var a struct {
+			Cookies   map[string]string `json:"cookies"`
+			UserAgent string            `json:"userAgent"`
+		}
+
+		if err := json.Unmarshal(raw, &a); err != nil {
+			return captcha.Solution{}, fmt.Errorf("solution: %w", err)
+		}
+
+		return cookies(a.Cookies, a.UserAgent)
+	}
+
 	return solution(t, raw)
 }
 
