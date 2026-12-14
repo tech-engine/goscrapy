@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"net/http/httptest"
 	"net/url"
 	"strings"
 	"sync"
@@ -370,6 +371,21 @@ func TestRenderNoSpec(t *testing.T) {
 	assert.Nil(t, d.pages[0].opts.Capture)
 }
 
+func TestRendered(t *testing.T) {
+	p := New(&fakeDriver{}, nil)
+	defer p.Close()
+
+	// what a middleware gets from the downloader
+	resp, err := send(t.Context(), p, Render(newRequest()))
+	require.NoError(t, err)
+	assert.True(t, Rendered(resp))
+
+	plain := &http.Response{
+		Request: httptest.NewRequest(http.MethodGet, "http://example.com", nil),
+	}
+	assert.False(t, Rendered(plain))
+	assert.False(t, Rendered(&http.Response{}))
+}
 
 func TestUnsupported(t *testing.T) {
 	d := &fakeDriver{}
