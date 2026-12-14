@@ -80,6 +80,7 @@ Instead of manually orchestrating retries, cookie isolation, or database handoff
 - 🔍 **CSS & XPath Selectors** - Flexible HTML parsing with chainable selectors
 - 🧬 **Declarative Mapping** - Fill your structs from CSS, XPath and JSON paths with struct tags
 - 🌐 **Browser Rendering** - Render JavaScript pages in Chrome, locally or on a hosted browser
+- 🤖 **Captcha Solving** - Solve reCAPTCHA, Turnstile and image captchas with 2Captcha, CapSolver, CapMonster or Anti-Captcha
 - 🥷 **TLS Fingerprints** - Send requests as Chrome, Firefox, Safari or Edge with the AzureTLS downloader
 - 🔁 **Smart Retry** - Automatic retries with exponential back-off on failures
 - 🧹 **Duplicate Filtering** - Requests already seen are dropped before they take a worker
@@ -213,6 +214,7 @@ For practical examples and real-world use cases, check the [_examples](./_exampl
 - [Books to Scrape](./_examples/books.toscrape.com) - Standard scraping example for a book catalog.
 - [JSON API](./_examples/scrapejsp) - Scrapes a JSON API instead of HTML pages.
 - [JS Rendering](./_examples/js_rendering) - Scrapes pages that build their content with JavaScript, rendered in a browser.
+- [Captcha Solving](./_examples/captcha_solving) - Solves the reCAPTCHA on Google's demo page in a render and reports whether it passed.
 - [Fingerprint Spoofing](./_examples/fingerprint_spoofing) - Sends requests with a browser's TLS fingerprint through the AzureTLS downloader.
 - [Distributed Scraping](./_examples/distributed_scraping) - Shares a crawl across processes with a task queue on Redis.
 - [Signals](./_examples/use_signals) - Hooks into engine, spider, request and item events.
@@ -388,11 +390,51 @@ func (s *Spider) parse(ctx context.Context, resp core.IResponseReader) {
 }
 ```
 
-Steps run in order: `WaitFor`, `WaitReady`, `WaitIdle`, `Sleep`, `Click`, `ClickIfVisible`, `Type`, `Press`, `ScrollDown`, `Eval`, `Screenshot` and `Run`. `Capture`, `Block` and `Timeout` cover the whole render. A spec is a value, so it's safe to share and extend, e.g. `quotesPage.Click("#more")`.
+Steps run in order: `WaitFor`, `WaitReady`, `WaitIdle`, `Sleep`, `Click`, `ClickIfVisible`, `Type`, `Press`, `ScrollDown`, `Eval`, `Screenshot` and `Run`. `InitScript`, `Capture`, `Block`, `BlockURL` and `Timeout` cover the whole render. A spec is a value, so it's safe to share and extend, e.g. `quotesPage.Click("#more")`.
 
 When a page needs some logic, `Run` drives it from Go, and a script that's a spider method can `Yield` and `Parse` as it goes, while the page is still open. Requests with the same `CookieJar` and proxy share a browser session, so a login done in the browser carries over, and a request renders with its method and body, e.g. a POST. The browser can be a local one, one started with `--remote-debugging-port` or a hosted one, and renders run on workers of their own, so other requests don't wait behind them.
 
 See the [browser docs](https://goscrapy.com/downloaders/browser) for scripts, sessions and the DSN options, and the [JS Rendering example](./_examples/js_rendering).
+
+## Captcha Solving
+
+GoScrapy solves captchas with any solver service, 2Captcha, CapSolver, CapMonster Cloud and Anti-Captcha work out of the box. Like rendering, it lives in modules of its own:
+
+```sh
+go get github.com/tech-engine/goscrapy/captcha github.com/tech-engine/goscrapy/captcha/tasks
+```
+
+Point a solver at your service in `settings.go`, like a downloader:
+
+```go
+import _ "github.com/tech-engine/goscrapy/captcha/tasks"
+
+// twocaptcha://, capsolver://, capmonster:// or anticaptcha://
+const CAPTCHA_SOLVER = "capsolver://?key=XXX"
+```
+
+and add `"CAPTCHA_SOLVER": CAPTCHA_SOLVER` to the settings map in `init`, or set `CAPTCHA_SOLVER` in the environment to keep the key out of your code. Then solve in a render, where the page shows its captcha:
+
+```go
+var searchPage = browser.Steps().
+    Run(captcha.Solve).
+    Click("#search").
+    WaitFor(".results, .error").
+    Timeout(2 * time.Minute)
+
+func (s *Spider) parse(ctx context.Context, resp core.IResponseReader) {
+    ok := resp.Css(".results").Get() != nil
+
+    // tells the solver service whether its answer worked
+    if err := captcha.Report(ctx, resp, ok); err != nil {
+        s.Logger().Errorf("report: %v", err)
+    }
+}
+```
+
+`Solve` finds the captcha in the page's markup, gets its token from the solver and gives it to the page the way the page takes it, in its form fields or its callback. A page that sets up its captcha in its own JavaScript, e.g. reCAPTCHA v3, needs `captcha.With(spec)`, and `Solve` then goes after the step that makes the page ask for its token. A solve can take a minute, so give the render a `Timeout` that leaves time for it. reCAPTCHA v2 and v3, Enterprise included, Turnstile and image captchas work with all four services.
+
+See the [captcha docs](https://goscrapy.com/advanced/captchas) for the DSN options, plain HTTP and solvers of your own, and the [Captcha Solving example](./_examples/captcha_solving).
  
 ## Duplicate Requests
 
