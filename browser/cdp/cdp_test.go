@@ -3,9 +3,13 @@ package cdp
 import (
 	"context"
 	"errors"
+	"fmt"
+	"net/http"
+	"net/http/httptest"
 	"net/url"
 	"os/exec"
 	"testing"
+	"time"
 
 	cdpbrowser "github.com/chromedp/cdproto/browser"
 	cdproto "github.com/chromedp/cdproto/cdp"
@@ -76,6 +80,45 @@ func TestSandboxOff(t *testing.T) {
 	res, err := cdproto.Call(t.Context(), chromedp.FromContext(b.(*backend).ctx).Browser, cdpbrowser.GetBrowserCommandLine, cdproto.Empty{})
 	require.NoError(t, err)
 	assert.Contains(t, res.Arguments, "--no-sandbox")
+}
+
+// a cross-site iframe runs in a process of its own, so the page never sees its document finish
+func TestWaitIdleCrossSiteFrame(t *testing.T) {
+	var srv *httptest.Server
+	srv = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "text/html; charset=utf-8")
+		if r.URL.Path == "/frame" {
+			fmt.Fprint(w, "<p>frame</p>")
+			return
+		}
+
+		// localhost is another site than the page's 127.0.0.1
+		u, _ := url.Parse(srv.URL)
+		fmt.Fprintf(w, `<iframe src="http://localhost:%s/frame"></iframe>`, u.Port())
+	}))
+	defer srv.Close()
+
+	d, err := newLocal(&url.URL{Scheme: "cdp", Host: "local"})
+	require.NoError(t, err)
+
+	b, err := d.Open(t.Context())
+	if core.IsPermanent(err) {
+		t.Skipf("no browser: %v", err)
+	}
+	require.NoError(t, err)
+	defer b.Close()
+
+	p, err := b.NewPage(t.Context(), browser.PageOptions{})
+	require.NoError(t, err)
+	defer p.Close()
+
+	_, err = p.Navigate(t.Context(), http.MethodGet, srv.URL, nil, nil)
+	require.NoError(t, err)
+
+	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
+	defer cancel()
+
+	assert.NoError(t, p.WaitIdle(ctx, 500*time.Millisecond))
 }
 
 func TestMissingBrowser(t *testing.T) {
