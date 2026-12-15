@@ -14,6 +14,17 @@ type IStatsRecorder interface {
 // Represents a generic interface for individual components to return their state.
 type ComponentSnapshot any
 
+// Row is a label and its value, as a dashboard shows them
+type Row struct {
+	Label string
+	Value string
+}
+
+// Represents a ComponentSnapshot a dashboard can show without knowing its type, its rows in order.
+type IRowsSnapshot interface {
+	Rows() []Row
+}
+
 // GlobalSnapshot is broadcasted to all observers.
 type GlobalSnapshot struct {
 	Timestamp  time.Time

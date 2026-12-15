@@ -131,10 +131,12 @@ func (m model) render() string {
 	statusBox := boxStyle.Width(m.width/2 - 2).MaxHeight(8).Render(lipgloss.JoinVertical(lipgloss.Left, statusRows...))
 
 	panels := lipgloss.JoinHorizontal(lipgloss.Top, statsBox, statusBox)
+	names := slices.Sorted(maps.Keys(m.currSnap.Components))
+	wideBox := boxStyle.Padding(0, 1).Width(m.width - 3)
 
 	// a row per lane, by downloader
 	laneRows := []string{metricLabelStyle.Render("Lanes:")}
-	for _, name := range slices.Sorted(maps.Keys(m.currSnap.Components)) {
+	for _, name := range names {
 		lane, ok := m.currSnap.Components[name].(worker.LaneSnapshot)
 		if !ok {
 			continue
@@ -143,8 +145,28 @@ func (m model) render() string {
 			metricValueStyle.Render(fmt.Sprintf("%d/%d busy, %d queued", lane.Busy, lane.Workers, lane.Queued))))
 	}
 	if len(laneRows) > 1 {
-		lanesBox := boxStyle.Padding(0, 1).Width(m.width - 3).Render(lipgloss.JoinVertical(lipgloss.Left, laneRows...))
+		lanesBox := wideBox.Render(lipgloss.JoinVertical(lipgloss.Left, laneRows...))
 		panels = lipgloss.JoinVertical(lipgloss.Left, panels, lanesBox)
+	}
+
+	// a box per component with rows of its own, by name
+	for _, name := range names {
+		snap, ok := m.currSnap.Components[name].(stats.IRowsSnapshot)
+		if !ok {
+			continue
+		}
+
+		rows := snap.Rows()
+		if len(rows) == 0 {
+			continue
+		}
+
+		lines := []string{metricLabelStyle.Render(name + ":")}
+		for _, r := range rows {
+			lines = append(lines, fmt.Sprintf("  %s: %s", r.Label, metricValueStyle.Render(r.Value)))
+		}
+		box := wideBox.Render(lipgloss.JoinVertical(lipgloss.Left, lines...))
+		panels = lipgloss.JoinVertical(lipgloss.Left, panels, box)
 	}
 
 	footer := "Press 'q' or 'Ctrl+C' to exit dashboard and return to terminal"

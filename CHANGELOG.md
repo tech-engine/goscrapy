@@ -8,6 +8,11 @@ GoScrapy follows [semver](https://semver.org). While we are on v0.x, a minor rel
 
 From v1.0.0 onwards, everything exported outside `internal/` stays backward compatible until v2. The `_examples`, log messages and the TUI layout aren't covered by this.
 
+## v1.7.0 (2026-12-15)
+
+- The TUI shows any stats collector whose snapshot implements `stats.IRowsSnapshot`, a panel with its `Rows()` under the collector's name. It only showed the HTTP stats and the lanes.
+- Bumped x/ansi to v0.12.1, the Google API client to v0.319.0 and gocsv.
+
 ## v1.6.0 (2026-12-11)
 
 - Bumped the MongoDB driver to v2.11.0, x/crypto to v0.61.0 and x/net to v0.65.0.
