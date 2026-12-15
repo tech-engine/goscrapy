@@ -214,8 +214,10 @@ func (capMonster) Err(code string) error {
 	// a task type it doesn't know
 	case "ERROR_NO_SUCH_METHOD":
 		return captcha.ErrUnsupported
-	case "ERROR_INVALID_TASK", "ERROR_DOMAIN_NOT_ALLOWED", "ERROR_PROXY_CREDENTIALS_INVALID_CHARACTER":
+	case "ERROR_INVALID_TASK", "ERROR_DOMAIN_NOT_ALLOWED", "ERROR_PROXY_MISSING":
 		return captcha.ErrInvalidTask
+	case "ERROR_PROXY_CREDENTIALS_INVALID_CHARACTER":
+		return captcha.ErrProxy
 	case "ERROR_SERVICE_NOT_AVAILABLE", "ERROR_TOO_MUCH_REQUESTS":
 		return captcha.ErrBusy
 	}

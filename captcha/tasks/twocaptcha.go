@@ -113,6 +113,8 @@ func (twoCaptcha) Err(code string) error {
 	switch code {
 	case "ERROR_PAGEURL", "ERROR_BAD_PARAMETERS":
 		return captcha.ErrInvalidTask
+	case "ERROR_BAD_PROXY":
+		return captcha.ErrProxy
 	}
 
 	return nil

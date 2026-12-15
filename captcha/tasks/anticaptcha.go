@@ -166,6 +166,11 @@ func (antiCaptcha) Err(code string) error {
 	switch code {
 	case "ERROR_INVALID_KEY_TYPE", "ERROR_VISIBLE_RECAPTCHA":
 		return captcha.ErrInvalidTask
+	case "ERROR_PROXY_CONNECT_TIMEOUT",
+		"ERROR_PROXY_TRANSPARENT",
+		"ERROR_PROXY_HAS_NO_IMAGE_SUPPORT",
+		"ERROR_PROXY_INCOMPATIBLE_HTTP_VERSION":
+		return captcha.ErrProxy
 	}
 
 	return nil
