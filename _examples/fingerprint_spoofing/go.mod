@@ -3,7 +3,7 @@ module fingerprint_spoofing
 go 1.26.0
 
 require (
-	github.com/tech-engine/goscrapy v1.6.0
+	github.com/tech-engine/goscrapy v1.8.0
 	github.com/tech-engine/goscrapy/downloader/azuretls v0.1.1
 )
 
@@ -18,13 +18,13 @@ require (
 	github.com/Noooste/websocket v1.0.3 // indirect
 	github.com/andybalholm/brotli v1.3.0 // indirect
 	github.com/andybalholm/cascadia v1.3.5 // indirect
-	github.com/antchfx/htmlquery v1.3.7 // indirect
-	github.com/antchfx/xpath v1.3.9 // indirect
+	github.com/antchfx/htmlquery v1.4.0 // indirect
+	github.com/antchfx/xpath v1.4.0 // indirect
 	github.com/bdandy/go-errors v1.2.2 // indirect
 	github.com/bits-and-blooms/bitset v1.24.6 // indirect
 	github.com/charmbracelet/colorprofile v0.4.3 // indirect
 	github.com/charmbracelet/ultraviolet v0.0.0-20261204153200-39a299002c94 // indirect
-	github.com/charmbracelet/x/ansi v0.12.0 // indirect
+	github.com/charmbracelet/x/ansi v0.12.1 // indirect
 	github.com/charmbracelet/x/term v0.2.2 // indirect
 	github.com/charmbracelet/x/termios v0.1.1 // indirect
 	github.com/charmbracelet/x/windows v0.2.2 // indirect
@@ -34,7 +34,7 @@ require (
 	github.com/fatih/color v1.19.0 // indirect
 	github.com/gaukas/clienthellod v0.4.2 // indirect
 	github.com/gaukas/godicttls v0.0.4 // indirect
-	github.com/gocarina/gocsv v0.0.0-20261129215959-9e826906d645 // indirect
+	github.com/gocarina/gocsv v0.0.0-20261212214654-b282c2f0144e // indirect
 	github.com/golang/groupcache v0.0.0-20241129210726-2c02b8208cf8 // indirect
 	github.com/google/gopacket v1.1.19 // indirect
 	github.com/klauspost/compress v1.20.5 // indirect
