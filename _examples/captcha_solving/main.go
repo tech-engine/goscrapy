@@ -4,19 +4,26 @@ import (
 	"context"
 	"errors"
 	"fmt"
-
 	"os"
+	"slices"
+	"strings"
 
 	// replace with your own project name
 	"captcha_solving/captcha_solving"
 )
 
 func main() {
+	// the scenario to run, e.g. go run . recaptcha-v2
+	if len(os.Args) < 2 || !slices.Contains(captcha_solving.Scenarios(), os.Args[1]) {
+		fmt.Fprintf(os.Stderr, "usage: go run . <scenario>, one of %s\n", strings.Join(captcha_solving.Scenarios(), ", "))
+		os.Exit(2)
+	}
+
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 
 	// start spider
-	spider, err := captcha_solving.New(ctx)
+	spider, err := captcha_solving.New(ctx, os.Args[1])
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "❌ Failed to create spider: %v\n", err)
 		os.Exit(1)
