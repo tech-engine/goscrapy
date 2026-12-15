@@ -70,6 +70,11 @@ var codes = map[string]error{
 	"ERROR_TOO_BIG_CAPTCHA_FILESIZE":  captcha.ErrInvalidTask,
 	"ERROR_IMAGE_TYPE_NOT_SUPPORTED":  captcha.ErrInvalidTask,
 
+	"ERROR_PROXY_CONNECT_REFUSED": captcha.ErrProxy,
+	"ERROR_PROXY_READ_TIMEOUT":    captcha.ErrProxy,
+	"ERROR_PROXY_BANNED":          captcha.ErrProxy,
+	"ERROR_PROXY_NOT_AUTHORISED":  captcha.ErrProxy,
+
 	"ERROR_CAPTCHA_UNSOLVABLE": captcha.ErrUnsolvable,
 	"ERROR_BAD_DUPLICATES":     captcha.ErrUnsolvable,
 	"ERROR_RECAPTCHA_TIMEOUT":  captcha.ErrUnsolvable,

@@ -279,6 +279,20 @@ func TestSolveErrors(t *testing.T) {
 			msg:  "ERROR_CAPTCHA_UNSOLVABLE",
 		},
 		{
+			name: "proxy refused",
+			replies: map[string][]reply{
+				"createTask": {
+					ok(`{"errorId":0,"taskId":"id"}`),
+				},
+				"getTaskResult": {
+					ok(`{"errorId":1,"errorCode":"ERROR_PROXY_CONNECT_REFUSED","errorDescription":"Could not connect to task proxy"}`),
+				},
+			},
+			want:      captcha.ErrProxy,
+			msg:       "ERROR_PROXY_CONNECT_REFUSED: Could not connect to task proxy",
+			permanent: true,
+		},
+		{
 			name: "unknown code",
 			replies: map[string][]reply{
 				"createTask": {
