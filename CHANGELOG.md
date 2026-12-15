@@ -8,6 +8,11 @@ GoScrapy follows [semver](https://semver.org). While we are on v0.x, a minor rel
 
 From v1.0.0 onwards, everything exported outside `internal/` stays backward compatible until v2. The `_examples`, log messages and the TUI layout aren't covered by this.
 
+## v1.8.0 (2026-12-15)
+
+- Fixed `gos.New()` and `gos.DefaultHTTPClient()` panicking when `http.DefaultTransport` was replaced, e.g. by a mock. They now use a transport with Go's default settings.
+- Bumped htmlquery to v1.4.0.
+
 ## v1.7.0 (2026-12-15)
 
 - The TUI shows any stats collector whose snapshot implements `stats.IRowsSnapshot`, a panel with its `Rows()` under the collector's name. It only showed the HTTP stats and the lanes.
