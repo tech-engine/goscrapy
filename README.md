@@ -1,13 +1,14 @@
 # GoScrapy: Web Scraping Framework in Go
 
 <p align="center">
-  <img width="800" src="./assets/logo.webp">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="./assets/logo-dark.png">
+    <img width="800" src="./assets/logo.png" alt="GoScrapy">
+  </picture>
 </p>
 
 <p align="center">
-  <a href="https://pkg.go.dev/github.com/tech-engine/goscrapy"><img src="https://pkg.go.dev/badge/github.com/tech-engine/goscrapy.svg" alt="Go Reference"></a>
   <a href="https://github.com/tech-engine/goscrapy/actions/workflows/tests.yml"><img src="https://github.com/tech-engine/goscrapy/actions/workflows/tests.yml/badge.svg?branch=main" alt="Tests"></a>
-  <a href="https://goreportcard.com/report/github.com/tech-engine/goscrapy"><img src="https://goreportcard.com/badge/github.com/tech-engine/goscrapy" alt="Go Report Card"></a>
   <a href="https://github.com/tech-engine/goscrapy/tags"><img src="https://img.shields.io/github/v/tag/tech-engine/goscrapy?filter=v*&sort=semver&label=version" alt="Version"></a>
   <a href="https://go.dev/"><img src="https://img.shields.io/badge/Go-%3E%3D1.26-00ADD8.svg?logo=go" alt="Go Version"></a>
   <a href="LICENSE"><img src="https://img.shields.io/badge/License-BSL-blue.svg" alt="License: BSL"></a>
@@ -475,6 +476,8 @@ We want you to build amazing things with GoScrapy! You are completely free to us
 The BSL is simply in place to ensure the sustainability of the project. To protect the core framework, we ask that you respect a few common-sense boundaries: please avoid offering GoScrapy as a competitive, managed "Scraper-as-a-Service," repackaging the framework under a new name, or commercializing direct codebase ports into other languages (whether translated manually or AI or via any other tooling) as your own work.
 
 By contributing to the GoScrapy project, you agree to the terms of the license.
+
+The GoScrapy mascot is based on the Go gopher, designed by [Renée French](https://reneefrench.blogspot.com/) and licensed under [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/).
 
 
 ## Logging
