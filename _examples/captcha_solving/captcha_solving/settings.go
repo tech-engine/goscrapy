@@ -5,7 +5,8 @@ import (
 
 	// registers cdp:// for DOWNLOADER_BROWSER
 	_ "github.com/tech-engine/goscrapy/browser/cdp"
-	// registers twocaptcha://, capsolver://, capmonster:// and anticaptcha:// for CAPTCHA_SOLVER
+	"github.com/tech-engine/goscrapy/captcha"
+	// registers anticaptcha://, capmonster://, capsolver:// and twocaptcha:// for CAPTCHA_SOLVER
 	_ "github.com/tech-engine/goscrapy/captcha/tasks"
 	"github.com/tech-engine/goscrapy/pkg/builtin/middlewares"
 	"github.com/tech-engine/goscrapy/pkg/builtin/pipelines/csv"
@@ -83,13 +84,15 @@ const DOWNLOADER_BROWSER = "cdp://local"
 
 // Named solvers, used with captcha.SolveWith(ctx, p, name), captcha.Solve uses CAPTCHA_SOLVER
 // Default: none, set it in the environment to keep the key out of the code
-// Example: capsolver://?key=XXX
+// Example: <service>://?key=XXX, the services are listed in the docs
 const CAPTCHA_SOLVER = ""
 
 // Middlewares here
 // Executed in reverse order from bottom to top.
 var MIDDLEWARES = []middlewaremanager.Middleware{
 	// middlewares.Stats(HttpStats),
+	// passes Cloudflare and AWS WAF challenges in plain HTTP, first so it runs inside Retry
+	captcha.Clearance(),
 	middlewares.Retry(),
 	middlewares.MultiCookieJar,
 }

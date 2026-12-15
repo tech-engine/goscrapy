@@ -11,9 +11,10 @@ import (
 */
 
 type Record struct {
-	J       *Job   `json:"-" csv:"-"` // JobId is required
-	Captcha string `json:"captcha" csv:"captcha"`
-	Passed  bool   `json:"passed" csv:"passed"`
+	J        *Job   `json:"-" csv:"-"` // JobId is required
+	Scenario string `json:"scenario" csv:"scenario"`
+	Captcha  string `json:"captcha" csv:"captcha"`
+	Passed   bool   `json:"passed" csv:"passed"`
 }
 
 // modify below code only if you know what you are doing
