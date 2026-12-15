@@ -32,7 +32,7 @@ import (
 	"net/http"
 )
 
-// Errors a solver returns, wrapped with the service's own message. The first four are permanent,
+// Errors a solver returns, wrapped with the service's own message. The first five are permanent,
 // a retry won't fix them so the request isn't retried.
 var (
 	// the solver doesn't take this task
@@ -41,7 +41,9 @@ var (
 	ErrNoBalance   = errors.New("captcha: no balance")
 	// the service refused the task, e.g. for a wrong site key
 	ErrInvalidTask = errors.New("captcha: invalid task")
-	ErrUnsolvable  = errors.New("captcha: unsolvable")
+	// the service can't use the page's proxy, e.g. it refused the connection, a retry sends the same one
+	ErrProxy      = errors.New("captcha: proxy")
+	ErrUnsolvable = errors.New("captcha: unsolvable")
 	// the service has no free worker right now
 	ErrBusy = errors.New("captcha: busy")
 )
