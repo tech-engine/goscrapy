@@ -260,6 +260,7 @@ func classify(err error) error {
 		ErrBadKey,
 		ErrNoBalance,
 		ErrInvalidTask,
+		ErrProxy,
 	} {
 		if errors.Is(err, target) {
 			return core.Permanent(err)

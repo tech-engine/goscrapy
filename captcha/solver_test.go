@@ -139,6 +139,7 @@ func TestErrors(t *testing.T) {
 		ErrBadKey,
 		ErrNoBalance,
 		ErrInvalidTask,
+		ErrProxy,
 		ErrUnsolvable,
 		ErrBusy,
 	} {
