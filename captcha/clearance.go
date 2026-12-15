@@ -63,8 +63,9 @@ func Clearance(opts ...ClearanceOpts) func(http.RoundTripper) http.RoundTripper 
 
 	// overwrite defaults
 	if len(opts) > 0 {
+		// lowercased as Bind and Get do, Stats counts by the same name
 		if opts[0].Solver != "" {
-			o.Solver = opts[0].Solver
+			o.Solver = strings.ToLower(opts[0].Solver)
 		}
 
 		if opts[0].SolveTimeout > 0 {
@@ -126,6 +127,8 @@ type session struct {
 type pass struct {
 	cookies   []*http.Cookie
 	userAgent string
+	// the kind of the challenge it passes
+	kind string
 }
 
 // solving is a running solve, its waiters read its result once done is closed
@@ -159,7 +162,15 @@ func (c *clearance) RoundTrip(req *http.Request) (*http.Response, error) {
 	}
 
 	if !challenged(resp.Header) {
+		if carried != nil {
+			counter(c.opts.Solver, carried.kind).reused.Add(1)
+		}
+
 		return resp, nil
+	}
+
+	if carried != nil {
+		counter(c.opts.Solver, carried.kind).challenged.Add(1)
 	}
 
 	// the body can't be sent again, so the spider gets the challenge as is
@@ -205,6 +216,7 @@ func (c *clearance) RoundTrip(req *http.Request) (*http.Response, error) {
 
 	if challenged(resp.Header) {
 		resp.Body.Close()
+		counter(c.opts.Solver, p.kind).challenged.Add(1)
 
 		err := core.Permanent(fmt.Errorf("captcha: still a %s with its clearance", t.Kind()))
 		s.fail(p, err)
@@ -299,6 +311,7 @@ func (c *clearance) solve(ctx context.Context, t Task, site Site) (*pass, error)
 		cookies: cookies,
 		// the service's when it says, it may solve with its own
 		userAgent: cmp.Or(sol.UserAgent, site.UserAgent),
+		kind:      t.Kind(),
 	}, nil
 }
 
@@ -466,6 +479,7 @@ func (s *session) update(resp *http.Response) {
 	s.pass = &pass{
 		cookies:   cookies,
 		userAgent: s.pass.userAgent,
+		kind:      s.pass.kind,
 	}
 }
 
