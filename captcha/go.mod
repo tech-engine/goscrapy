@@ -4,7 +4,7 @@ go 1.26.0
 
 require (
 	github.com/stretchr/testify v1.12.1
-	github.com/tech-engine/goscrapy v1.7.0
+	github.com/tech-engine/goscrapy v1.8.0
 	github.com/tech-engine/goscrapy/browser v0.7.0
 	github.com/tech-engine/goscrapy/browser/cdp v0.6.1
 	golang.org/x/net v0.65.0
@@ -12,8 +12,8 @@ require (
 
 require (
 	github.com/andybalholm/cascadia v1.3.5 // indirect
-	github.com/antchfx/htmlquery v1.3.7 // indirect
-	github.com/antchfx/xpath v1.3.9 // indirect
+	github.com/antchfx/htmlquery v1.4.0 // indirect
+	github.com/antchfx/xpath v1.4.0 // indirect
 	github.com/chromedp/cdproto v0.161.8 // indirect
 	github.com/chromedp/chromedp v0.24.8 // indirect
 	github.com/go-json-experiment/json v0.0.0-20260213210345-44df1a37e875 // indirect
