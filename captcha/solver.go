@@ -9,6 +9,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"time"
 
 	"github.com/tech-engine/goscrapy/pkg/core"
 )
@@ -21,7 +22,7 @@ var (
 	factories = make(map[string]func(dsn *url.URL) (Solver, error))
 
 	bindMu sync.Mutex
-	bound  = make(map[string]Solver)
+	bound  = make(map[string]*named)
 )
 
 // Register makes a driver's solver available under its DSN scheme, e.g. capsolver, call it from init.
@@ -93,10 +94,15 @@ func Bind(name string, s Solver) {
 		panic("captcha: Bind solver is nil")
 	}
 
+	name = strings.ToLower(name)
+
 	bindMu.Lock()
 	defer bindMu.Unlock()
 
-	bound[strings.ToLower(name)] = wrap(s, 0)
+	bound[name] = &named{
+		solver: wrap(s, 0),
+		name:   name,
+	}
 }
 
 // Get returns the solver for name, the one set with Bind, else it opens
@@ -123,9 +129,13 @@ func Get(name string) (Solver, error) {
 		return nil, fmt.Errorf("%s: %w", key, err)
 	}
 
-	bound[name] = s
+	n := &named{
+		solver: wrap(s, 0),
+		name:   name,
+	}
+	bound[name] = n
 
-	return s, nil
+	return n, nil
 }
 
 // solver wraps every driver's solver, so max_inflight and the permanent errors work the same for all
@@ -135,9 +145,13 @@ type solver struct {
 	slots chan struct{}
 }
 
-func wrap(s Solver, inflight int) Solver {
-	if w, ok := s.(*solver); ok {
+func wrap(s Solver, inflight int) *solver {
+	switch w := s.(type) {
+	case *solver:
 		return w
+	// bound to another name, the names share its slots
+	case *named:
+		return w.solver
 	}
 
 	w := &solver{
@@ -151,18 +165,36 @@ func wrap(s Solver, inflight int) Solver {
 }
 
 func (s *solver) Solve(ctx context.Context, t Task) (Solution, error) {
-	if s.slots != nil {
-		select {
-		case s.slots <- struct{}{}:
-		case <-ctx.Done():
-			return Solution{}, ctx.Err()
-		}
+	if err := s.acquire(ctx); err != nil {
+		return Solution{}, err
+	}
+	defer s.release()
 
-		defer func() {
-			<-s.slots
-		}()
+	return s.call(ctx, t)
+}
+
+// acquire waits for a max_inflight slot, release frees it
+func (s *solver) acquire(ctx context.Context) error {
+	if s.slots == nil {
+		return nil
 	}
 
+	select {
+	case s.slots <- struct{}{}:
+		return nil
+	case <-ctx.Done():
+		return ctx.Err()
+	}
+}
+
+func (s *solver) release() {
+	if s.slots != nil {
+		<-s.slots
+	}
+}
+
+// call solves t with the driver's solver
+func (s *solver) call(ctx context.Context, t Task) (Solution, error) {
 	sol, err := s.Solver.Solve(ctx, t)
 	if err != nil {
 		return Solution{}, classify(err)
@@ -178,6 +210,43 @@ func (s *solver) Report(ctx context.Context, t Task, sol Solution, ok bool) erro
 	}
 
 	return classify(r.Report(ctx, t, sol, ok))
+}
+
+// named is a solver under the name it's bound to, Stats counts its solves by that name
+type named struct {
+	*solver
+	name string
+}
+
+func (n *named) Solve(ctx context.Context, t Task) (Solution, error) {
+	c := counter(n.name, t.Kind())
+
+	c.waiting.Add(1)
+	err := n.acquire(ctx)
+	c.waiting.Add(-1)
+
+	if err != nil {
+		return Solution{}, err
+	}
+	defer n.release()
+
+	c.solving.Add(1)
+	start := time.Now()
+
+	sol, err := n.call(ctx, t)
+	c.solving.Add(-1)
+
+	switch {
+	case err == nil:
+		c.solved.Add(1)
+		c.took.Add(int64(time.Since(start)))
+
+	// its caller left, that isn't a failure
+	case !errors.Is(ctx.Err(), context.Canceled):
+		c.failed.Add(1)
+	}
+
+	return sol, err
 }
 
 // classify marks the errors a retry won't fix as permanent, so the request isn't retried

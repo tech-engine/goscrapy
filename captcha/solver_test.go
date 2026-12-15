@@ -94,7 +94,7 @@ func TestGet(t *testing.T) {
 	t.Setenv("CAPTCHA_TEST_ENV", "test-open://?key=k&max_inflight=3")
 	s, err := Get("Test_Env")
 	require.NoError(t, err)
-	assert.Equal(t, 3, cap(s.(*solver).slots))
+	assert.Equal(t, 3, cap(s.(*named).slots))
 
 	again, err := Get("test_env")
 	require.NoError(t, err)
@@ -111,7 +111,7 @@ func TestGet(t *testing.T) {
 	Bind("test_bind", bound)
 	s, err = Get("test_bind")
 	require.NoError(t, err)
-	assert.Same(t, bound, s.(*solver).Solver)
+	assert.Same(t, bound, s.(*named).Solver)
 
 	// an opened solver keeps its limit
 	opened, err := Open("test-open://?key=k&max_inflight=2")
@@ -119,7 +119,14 @@ func TestGet(t *testing.T) {
 	Bind("test_opened", opened)
 	s, err = Get("test_opened")
 	require.NoError(t, err)
-	assert.Same(t, opened, s)
+	assert.Same(t, opened, s.(*named).solver)
+
+	// bound to another name, it keeps its slots
+	Bind("test_other", s)
+	other, err := Get("test_other")
+	require.NoError(t, err)
+	assert.Same(t, opened, other.(*named).solver)
+	assert.Equal(t, "test_other", other.(*named).name)
 
 	assert.Panics(t, func() {
 		Bind("test_nil", nil)
@@ -217,7 +224,7 @@ func (s *reportSolver) Report(ctx context.Context, t Task, sol Solution, ok bool
 }
 
 func TestReport(t *testing.T) {
-	err := wrap(&stubSolver{}, 0).(Reporter).Report(t.Context(), Turnstile{}, Solution{}, false)
+	err := wrap(&stubSolver{}, 0).Report(t.Context(), Turnstile{}, Solution{}, false)
 	assert.ErrorIs(t, err, ErrUnsupported)
 	assert.True(t, core.IsPermanent(err))
 
@@ -225,7 +232,15 @@ func TestReport(t *testing.T) {
 		ok: true,
 	}
 
-	require.NoError(t, wrap(r, 0).(Reporter).Report(t.Context(), Turnstile{}, Solution{}, false))
+	require.NoError(t, wrap(r, 0).Report(t.Context(), Turnstile{}, Solution{}, false))
 	assert.Equal(t, Turnstile{}, r.task)
 	assert.False(t, r.ok)
+
+	// a bound one reports too
+	Bind("test_report", r)
+	s, err := Get("test_report")
+	require.NoError(t, err)
+	require.NoError(t, s.(Reporter).Report(t.Context(), Image{}, Solution{}, true))
+	assert.Equal(t, Image{}, r.task)
+	assert.True(t, r.ok)
 }
