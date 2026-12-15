@@ -6,6 +6,7 @@ import (
 	"net/http"
 	"time"
 
+	"github.com/tech-engine/goscrapy/internal/transport"
 	"github.com/tech-engine/goscrapy/pkg/core"
 	"github.com/tech-engine/goscrapy/pkg/logger"
 )
@@ -29,7 +30,7 @@ func NewAdapter(config *Config) (*httpAdapter, error) {
 	if config.Client == nil {
 		config.Client = &http.Client{
 			Timeout:   30 * time.Second,
-			Transport: http.DefaultTransport.(*http.Transport).Clone(),
+			Transport: transport.New(),
 		}
 	}
 

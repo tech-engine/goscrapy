@@ -12,6 +12,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/tech-engine/goscrapy/internal/transport"
 	"github.com/tech-engine/goscrapy/pkg/core"
 )
 
@@ -45,7 +46,7 @@ func RoundRobin(proxies ...string) func(*http.Request) (*url.URL, error) {
 // DefaultHTTPClient creates a default http client with defaults.
 // If default values are set in the env it will pick the defaults from the env.
 func DefaultHTTPClient() *http.Client {
-	t := http.DefaultTransport.(*http.Transport).Clone()
+	t := transport.New()
 
 	t.MaxIdleConns = MIDDLEWARE_DEFAULT_HTTP_MAX_IDLE_CONN
 	t.MaxConnsPerHost = MIDDLEWARE_DEFAULT_HTTP_MAX_CONN_PER_HOST
