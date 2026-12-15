@@ -498,65 +498,69 @@ func TestClearanceSolvesOnce(t *testing.T) {
 }
 
 func TestClearanceWaitersLeave(t *testing.T) {
-	s, rt := newClearance(t)
-	s.hold = make(chan struct{})
+	synctest.Test(t, func(t *testing.T) {
+		s, rt := newClearance(t)
+		s.hold = make(chan struct{})
 
-	// the first request leaves, the solve goes on for the second
-	ctx, cancel := context.WithCancel(t.Context())
+		// the first request leaves, the solve goes on for the second
+		ctx, cancel := context.WithCancel(t.Context())
 
-	first := make(chan outcome)
-	go func() {
-		req := newRequest(t, http.MethodGet, "/cf/a", proxy, nil)
-		first <- roundTrip(rt, req.WithContext(core.InjectCtxValue(ctx, "GOSProxy", proxy)))
-	}()
+		first := make(chan outcome)
+		go func() {
+			req := newRequest(t, http.MethodGet, "/cf/a", proxy, nil)
+			first <- roundTrip(rt, req.WithContext(core.InjectCtxValue(ctx, "GOSProxy", proxy)))
+		}()
 
-	require.Eventually(t, func() bool {
-		return waiters(rt) == 1
-	}, 5*time.Second, time.Millisecond)
+		synctest.Wait()
+		require.Equal(t, 1, waiters(rt))
 
-	second := make(chan outcome)
-	go func() {
-		second <- roundTrip(rt, newRequest(t, http.MethodGet, "/cf/b", proxy, nil))
-	}()
+		second := make(chan outcome)
+		go func() {
+			second <- roundTrip(rt, newRequest(t, http.MethodGet, "/cf/b", proxy, nil))
+		}()
 
-	require.Eventually(t, func() bool {
-		return waiters(rt) == 2
-	}, 5*time.Second, time.Millisecond)
+		synctest.Wait()
+		require.Equal(t, 2, waiters(rt))
 
-	cancel()
-	assert.ErrorIs(t, (<-first).err, context.Canceled)
+		cancel()
+		assert.ErrorIs(t, (<-first).err, context.Canceled)
 
-	close(s.hold)
+		close(s.hold)
 
-	o := <-second
-	assert.Equal(t, "cf_clearance=pass-1|", passed(t, o.resp, o.err))
+		o := <-second
+		assert.Equal(t, "cf_clearance=pass-1|", passed(t, o.resp, o.err))
 
-	// the last to leave cancels the solve, that isn't kept as a failure
-	s.mu.Lock()
-	s.hold = make(chan struct{})
-	s.mu.Unlock()
+		// the last to leave cancels the solve, that isn't kept as a failure
+		s.mu.Lock()
+		s.hold = make(chan struct{})
+		s.mu.Unlock()
 
-	other := "http://user:new@proxy:8080"
-	ctx, cancel = context.WithCancel(t.Context())
+		other := "http://user:new@proxy:8080"
+		ctx, cancel = context.WithCancel(t.Context())
 
-	go func() {
-		req := newRequest(t, http.MethodGet, "/cf/c", "", nil)
-		first <- roundTrip(rt, req.WithContext(core.InjectCtxValue(ctx, "GOSProxy", other)))
-	}()
+		go func() {
+			req := newRequest(t, http.MethodGet, "/cf/c", "", nil)
+			first <- roundTrip(rt, req.WithContext(core.InjectCtxValue(ctx, "GOSProxy", other)))
+		}()
 
-	require.Eventually(t, func() bool {
-		return waiters(rt) == 1
-	}, 5*time.Second, time.Millisecond)
+		// the solver holds the task
+		synctest.Wait()
+		require.Equal(t, 1, waiters(rt))
+		require.Equal(t, 2, s.count())
 
-	cancel()
-	assert.ErrorIs(t, (<-first).err, context.Canceled)
+		cancel()
+		assert.ErrorIs(t, (<-first).err, context.Canceled)
 
-	s.mu.Lock()
-	s.hold = nil
-	s.mu.Unlock()
+		// the canceled solve is over
+		synctest.Wait()
 
-	resp, err := rt.RoundTrip(newRequest(t, http.MethodGet, "/cf/c", other, nil))
-	assert.Equal(t, "cf_clearance=pass-3|", passed(t, resp, err))
+		s.mu.Lock()
+		s.hold = nil
+		s.mu.Unlock()
+
+		resp, err := rt.RoundTrip(newRequest(t, http.MethodGet, "/cf/c", other, nil))
+		assert.Equal(t, "cf_clearance=pass-3|", passed(t, resp, err))
+	})
 }
 
 func TestClearanceNewer(t *testing.T) {

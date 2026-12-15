@@ -20,6 +20,7 @@ import (
 	"errors"
 	"fmt"
 	"io/fs"
+	"maps"
 	"net/http"
 	"net/url"
 	"os/exec"
@@ -180,7 +181,7 @@ func (b *backend) NewPage(ctx context.Context, opts browser.PageOptions) (browse
 	p := &page{
 		capture:  opts.Capture,
 		user:     proxy.User,
-		inflight: make(map[network.RequestID]struct{}),
+		inflight: make(map[network.RequestID]cdproto.FrameID),
 		pending:  make(map[network.RequestID]*captured),
 		answered: make(map[fetch.RequestID]struct{}),
 		docs:     make(map[cdproto.LoaderID]*network.Response),
@@ -273,8 +274,9 @@ type page struct {
 	block   []network.ResourceType
 	user    *url.Userinfo
 
-	mu       sync.Mutex
-	inflight map[network.RequestID]struct{}
+	mu sync.Mutex
+	// the frame each request is in
+	inflight map[network.RequestID]cdproto.FrameID
 	activity time.Time
 	pending  map[network.RequestID]*captured
 	captured []*captured
@@ -349,7 +351,7 @@ func (p *page) onEvent(ev any) {
 	switch ev := ev.(type) {
 	case *network.EventRequestWillBeSent:
 		p.mu.Lock()
-		p.inflight[ev.RequestID] = struct{}{}
+		p.inflight[ev.RequestID] = ev.FrameID
 		p.activity = time.Now()
 		p.mu.Unlock()
 	case *network.EventResponseReceived:
@@ -376,6 +378,8 @@ func (p *page) onEvent(ev any) {
 			delete(p.docs, ev.Frame.LoaderID)
 		}
 		p.mu.Unlock()
+	case *cdppage.EventFrameDetached:
+		p.detached(ev.FrameID)
 	case *network.EventLoadingFinished:
 		p.finish(ev.RequestID, true)
 	case *network.EventLoadingFailed:
@@ -405,6 +409,18 @@ func (p *page) finish(id network.RequestID, loaded bool) {
 		p.captured = append(p.captured, c)
 		go p.readBody(id, c)
 	}
+}
+
+// detached drops the requests of a frame that left the page, they won't finish here. A frame from
+// another site moves to a process of its own once it commits, and its events go there.
+func (p *page) detached(frame cdproto.FrameID) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+
+	maps.DeleteFunc(p.inflight, func(_ network.RequestID, f cdproto.FrameID) bool {
+		return f == frame
+	})
+	p.activity = time.Now()
 }
 
 func (p *page) readBody(id network.RequestID, c *captured) {
