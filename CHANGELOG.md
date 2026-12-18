@@ -8,6 +8,19 @@ GoScrapy follows [semver](https://semver.org). While we are on v0.x, a minor rel
 
 From v1.0.0 onwards, everything exported outside `internal/` stays backward compatible until v2. The `_examples`, log messages and the TUI layout aren't covered by this.
 
+## v1.9.0 (2026-12-18)
+
+### New
+
+- `middlewares.PersistentCookieJar` keeps MultiCookieJar's jars between runs, so a login survives a restart. `middlewares.NewFileCookieStore(dir)` keeps each jar in a json file, on unix only the user can read it. A store that implements `middlewares.ICookieStore` keeps them elsewhere, e.g. on Redis. A jar is loaded on its first request, then saved every minute while it changes and when the app stops, `CookieJarOpts` changes that. A jar that fails to load fails its requests and isn't saved over.
+- Middlewares that implement `io.Closer` are closed when the app stops, before the downloaders. `MiddlewareManager.Close` closes them.
+- MultiCookieJar puts the cookies it sends in the request's context with their domain, path, expiry and flags, for downloaders that set cookies themselves, like a browser.
+- Bumped Bubble Tea to v2.4.1 and x/crypto to v0.62.0.
+
+### Fixes
+
+- MultiCookieJar adds its cookies to a copy of the request, it changed the caller's. With MultiCookieJar before Retry in `MIDDLEWARES`, a retried request sent each cookie twice.
+
 ## v1.8.0 (2026-12-15)
 
 - Fixed `gos.New()` and `gos.DefaultHTTPClient()` panicking when `http.DefaultTransport` was replaced, e.g. by a mock. They now use a transport with Go's default settings.

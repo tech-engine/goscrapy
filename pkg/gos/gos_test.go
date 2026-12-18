@@ -647,3 +647,45 @@ func TestAppDownloaderLifecycle(t *testing.T) {
 	assert.Equal(t, "ok", hub.Snapshot().Components["TestDownloader"])
 	assert.True(t, d.closed.Load(), "closed once the engine stops")
 }
+
+// closeRecorder records its close
+type closeRecorder struct {
+	http.RoundTripper
+	name   string
+	closed *[]string
+}
+
+func (c *closeRecorder) Close() error {
+	*c.closed = append(*c.closed, c.name)
+	return nil
+}
+
+func TestAppMiddlewareLifecycle(t *testing.T) {
+	var closed []string
+
+	downloader.Register("test-app-middleware", func(*url.URL) (http.RoundTripper, error) {
+		return &closeRecorder{
+			RoundTripper: http.DefaultTransport,
+			name:         "downloader",
+			closed:       &closed,
+		}, nil
+	})
+	t.Setenv("DOWNLOADER_STEALTH", "test-app-middleware://")
+
+	app := newTestApp(t, &collectPipeline{})
+	app.WithMiddlewares(func(next http.RoundTripper) http.RoundTripper {
+		return &closeRecorder{
+			RoundTripper: next,
+			name:         "middleware",
+			closed:       &closed,
+		}
+	})
+
+	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
+	defer cancel()
+
+	go app.Start(ctx)
+	require.NoError(t, app.Wait(true))
+
+	assert.Equal(t, []string{"middleware", "downloader"}, closed, "middlewares close before the downloaders")
+}
