@@ -3,11 +3,11 @@ module github.com/tech-engine/goscrapy/browser/cdp
 go 1.26.0
 
 require (
-	github.com/chromedp/cdproto v0.161.8
+	github.com/chromedp/cdproto v0.162.2
 	github.com/chromedp/chromedp v0.24.8
 	github.com/stretchr/testify v1.12.1
-	github.com/tech-engine/goscrapy v1.8.0
-	github.com/tech-engine/goscrapy/browser v0.8.0
+	github.com/tech-engine/goscrapy v1.9.0
+	github.com/tech-engine/goscrapy/browser v0.9.0
 )
 
 require (
@@ -17,7 +17,7 @@ require (
 	github.com/go-json-experiment/json v0.0.0-20260213210345-44df1a37e875 // indirect
 	github.com/golang/groupcache v0.0.0-20241129210726-2c02b8208cf8 // indirect
 	go.yaml.in/yaml/v3 v3.0.6 // indirect
-	golang.org/x/crypto v0.61.0 // indirect
+	golang.org/x/crypto v0.62.0 // indirect
 	golang.org/x/net v0.65.0 // indirect
 	golang.org/x/sync v0.25.0 // indirect
 	golang.org/x/sys v0.51.0 // indirect
