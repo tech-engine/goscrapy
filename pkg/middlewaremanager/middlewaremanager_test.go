@@ -2,6 +2,7 @@
 package middlewaremanager
 
 import (
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"testing"
@@ -60,4 +61,82 @@ func TestMiddlewareManager_Add(t *testing.T) {
 	assert.NoError(t, err)
 	assert.Equal(t, http.StatusOK, res2.StatusCode)
 	assert.Equal(t, "middleware", capturedHeader)
+}
+
+type closeTransport struct {
+	http.RoundTripper
+	name   string
+	closed *[]string
+	err    error
+}
+
+func (c *closeTransport) Close() error {
+	*c.closed = append(*c.closed, c.name)
+	return c.err
+}
+
+func TestMiddlewareManager_Close(t *testing.T) {
+	var closed []string
+	errB := errors.New("b failed")
+
+	closer := func(name string, err error) Middleware {
+		return func(next http.RoundTripper) http.RoundTripper {
+			return &closeTransport{
+				RoundTripper: next,
+				name:         name,
+				closed:       &closed,
+				err:          err,
+			}
+		}
+	}
+
+	asIs := func(next http.RoundTripper) http.RoundTripper {
+		return next
+	}
+
+	mm := New(&http.Client{
+		Transport: &closeTransport{
+			name:   "base",
+			closed: &closed,
+		},
+	})
+	mm.Add(asIs, closer("a", nil), closer("b", errB), asIs)
+	mm.Add(func(next http.RoundTripper) http.RoundTripper {
+		return MiddlewareFunc(func(req *http.Request) (*http.Response, error) {
+			return next.RoundTrip(req)
+		})
+	})
+	mm.Add(closer("c", nil))
+
+	assert.ErrorIs(t, mm.Close(), errB)
+	assert.Equal(t, []string{"c", "b", "a"}, closed, "outermost first")
+
+	assert.NoError(t, mm.Close())
+	assert.Equal(t, []string{"c", "b", "a"}, closed, "closed once")
+}
+
+// sliceTransport can't be compared, == on two of them panics
+type sliceTransport []string
+
+func (s sliceTransport) RoundTrip(req *http.Request) (*http.Response, error) {
+	return &http.Response{
+		StatusCode: http.StatusOK,
+	}, nil
+}
+
+func (s sliceTransport) Close() error {
+	return nil
+}
+
+func TestMiddlewareManager_AddUncomparable(t *testing.T) {
+	mm := New(&http.Client{
+		Transport: sliceTransport{},
+	})
+
+	assert.NotPanics(t, func() {
+		mm.Add(func(next http.RoundTripper) http.RoundTripper {
+			return next
+		})
+	})
+	assert.NoError(t, mm.Close())
 }

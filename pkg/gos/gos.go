@@ -3,6 +3,7 @@ package gos
 import (
 	"context"
 	"errors"
+	"io"
 	"net/http"
 	"os"
 	ossignal "os/signal"
@@ -321,7 +322,14 @@ func (gos *App[OUT]) Start(ctx context.Context) error {
 		return err
 	}
 
-	// the engine waits for its workers, so no request is in flight
+	// the engine waits for its workers, so no request is in flight.
+	// Middlewares wrap the downloaders, so they close first
+	if c, ok := gos.MiddlewareManager.(io.Closer); ok {
+		if cerr := c.Close(); cerr != nil {
+			gos.logger.Errorf("failed to close middlewares: %v", cerr)
+		}
+	}
+
 	if cerr := gos.router.Close(); cerr != nil {
 		gos.logger.Errorf("failed to close downloaders: %v", cerr)
 	}
