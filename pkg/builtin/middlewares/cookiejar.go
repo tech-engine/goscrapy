@@ -2,6 +2,8 @@ package middlewares
 
 import (
 	"cmp"
+	"encoding/json"
+	"fmt"
 	"maps"
 	"net"
 	"net/http"
@@ -18,30 +20,48 @@ import (
 )
 
 // cookieJar is a cookiejar.Jar that also keeps the cookies it takes with their attributes, so they
-// can be passed on. It works out their host, domain and path the way cookiejar does.
+// can be saved and passed on. It works out their host, domain and path the way cookiejar does.
 type cookieJar struct {
 	jar *cookiejar.Jar
 
 	mu sync.Mutex
 	// filed like cookiejar does, by jarKey then by domain, path and name
 	cookies map[string]map[string]*jarCookie
+	seq     uint64
+	// a kept cookie changed since the last save
+	changed bool
 }
 
-// jarCookie is a cookie the jar took
+// jarCookie is a cookie the jar took, as it's saved
 type jarCookie struct {
-	Name   string
-	Value  string
-	Quoted bool
+	Name   string `json:"name"`
+	Value  string `json:"value"`
+	Quoted bool   `json:"quoted,omitzero"`
 	// the host it came from
-	Host string
+	Host string `json:"host"`
 	// empty for a host only cookie
-	Domain string
-	Path   string
+	Domain string `json:"domain,omitzero"`
+	Path   string `json:"path"`
 	// zero for a session cookie
-	Expires  time.Time
-	Secure   bool
-	HttpOnly bool
-	SameSite http.SameSite
+	Expires  time.Time `json:"expires,omitzero"`
+	Secure   bool      `json:"secure,omitzero"`
+	HttpOnly bool      `json:"http_only,omitzero"`
+	// Strict, Lax or None
+	SameSite string `json:"same_site,omitzero"`
+	// the order they were set in
+	seq uint64
+}
+
+// savedJar is a saved jar, its cookies in the order they were set
+type savedJar struct {
+	V       int          `json:"v"`
+	Cookies []*jarCookie `json:"cookies"`
+}
+
+var sameSiteModes = map[string]http.SameSite{
+	"Strict": http.SameSiteStrictMode,
+	"Lax":    http.SameSiteLaxMode,
+	"None":   http.SameSiteNoneMode,
 }
 
 func newCookieJar() *cookieJar {
@@ -106,12 +126,20 @@ func (j *cookieJar) setCookies(u *url.URL, cookies []*http.Cookie, now time.Time
 			Expires:  c.Expires,
 			Secure:   c.Secure,
 			HttpOnly: c.HttpOnly,
-			SameSite: c.SameSite,
+		}
+
+		for name, mode := range sameSiteModes {
+			if c.SameSite == mode {
+				jc.SameSite = name
+			}
 		}
 
 		id := jc.id()
 		if c.MaxAge < 0 || jc.expired(now) {
-			delete(j.cookies[key], id)
+			if _, ok := j.cookies[key][id]; ok {
+				delete(j.cookies[key], id)
+				j.changed = true
+			}
 			continue
 		}
 
@@ -119,8 +147,91 @@ func (j *cookieJar) setCookies(u *url.URL, cookies []*http.Cookie, now time.Time
 			j.cookies[key] = make(map[string]*jarCookie)
 		}
 
+		if old, ok := j.cookies[key][id]; ok {
+			jc.seq = old.seq
+			// sites often set the same cookie again
+			if old.same(jc) {
+				continue
+			}
+		} else {
+			j.seq++
+			jc.seq = j.seq
+		}
 		j.cookies[key][id] = jc
+		j.changed = true
 	}
+}
+
+// saved returns the kept cookies to save, ok is false when none changed since the last call
+func (j *cookieJar) saved(dropSession bool) (data []byte, ok bool, err error) {
+	j.mu.Lock()
+	defer j.mu.Unlock()
+
+	if !j.changed {
+		return nil, false, nil
+	}
+
+	now := time.Now()
+	saved := savedJar{
+		V:       1,
+		Cookies: []*jarCookie{},
+	}
+	for _, filed := range j.cookies {
+		for _, c := range filed {
+			if c.expired(now) || dropSession && c.Expires.IsZero() {
+				continue
+			}
+			saved.Cookies = append(saved.Cookies, c)
+		}
+	}
+
+	slices.SortFunc(saved.Cookies, func(a, b *jarCookie) int {
+		return cmp.Compare(a.seq, b.seq)
+	})
+
+	if data, err = json.Marshal(saved); err != nil {
+		return nil, false, err
+	}
+
+	j.changed = false
+	return data, true, nil
+}
+
+// unsaved marks the jar changed again, after a failed save
+func (j *cookieJar) unsaved() {
+	j.mu.Lock()
+	defer j.mu.Unlock()
+
+	j.changed = true
+}
+
+// load sets the saved cookies again, as from the hosts they came from
+func (j *cookieJar) load(data []byte) error {
+	var saved savedJar
+	if err := json.Unmarshal(data, &saved); err != nil {
+		return err
+	}
+
+	if saved.V != 1 {
+		return fmt.Errorf("unknown version %d", saved.V)
+	}
+
+	now := time.Now()
+	for _, c := range saved.Cookies {
+		u := &url.URL{
+			Scheme: "https",
+			Host:   c.Host,
+		}
+		j.setCookies(u, []*http.Cookie{
+			c.cookie(),
+		}, now)
+	}
+
+	j.mu.Lock()
+	defer j.mu.Unlock()
+
+	j.changed = false
+	return nil
 }
 
 func (j *cookieJar) Cookies(u *url.URL) []*http.Cookie {
@@ -233,8 +344,16 @@ func (c *jarCookie) cookie() *http.Cookie {
 		Expires:  c.Expires,
 		Secure:   c.Secure,
 		HttpOnly: c.HttpOnly,
-		SameSite: c.SameSite,
+		SameSite: sameSiteModes[c.SameSite],
 	}
+}
+
+// same reports whether o is c set again
+func (c *jarCookie) same(o *jarCookie) bool {
+	a, b := *c, *o
+	a.Expires, b.Expires = time.Time{}, time.Time{}
+
+	return a == b && c.Expires.Equal(o.Expires)
 }
 
 // jarURL returns u with the host the jar keys cookies by, without the port and the trailing dots,

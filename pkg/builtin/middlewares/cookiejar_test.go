@@ -85,21 +85,27 @@ func keptCookies(j *cookieJar) []*jarCookie {
 	return kept
 }
 
+func cookieAttributes(cookies []*http.Cookie) []string {
+	var s []string
+	for _, c := range cookies {
+		s = append(s, fmt.Sprintf("%s=%s %v %q %q %s %v %v %v", c.Name, c.Value, c.Quoted, c.Domain, c.Path, c.Expires.UTC().Format(time.RFC3339Nano), c.Secure, c.HttpOnly, c.SameSite))
+	}
+
+	return s
+}
+
 // sameAsCookiejar checks that j sends what a plain cookiejar sends, with attributes a cookiejar
-// sends to the url as well, and that the kept cookies set again give the same cookiejar
+// sends to the url as well, and that j saved and loaded again is the same
 func sameAsCookiejar(t *testing.T, j *cookieJar, ref *cookiejar.Jar, step string) {
 	t.Helper()
 
-	again, _ := cookiejar.New(nil)
-	for _, c := range keptCookies(j) {
-		u := &url.URL{
-			Scheme: "https",
-			Host:   c.Host,
-		}
-		again.SetCookies(u, []*http.Cookie{
-			c.cookie(),
-		})
-	}
+	j.unsaved()
+	data, ok, err := j.saved(false)
+	require.NoError(t, err)
+	require.True(t, ok)
+
+	again := newCookieJar()
+	require.NoError(t, again.load(data), "%s: load", step)
 
 	for _, scheme := range []string{"http", "https"} {
 		for _, host := range jarHosts {
@@ -111,10 +117,11 @@ func sameAsCookiejar(t *testing.T, j *cookieJar, ref *cookiejar.Jar, step string
 				}
 
 				want := cookieStrings(ref.Cookies(u))
-				require.ElementsMatch(t, want, cookieStrings(again.Cookies(u)), "%s: %s, set again", step, u)
+				require.Equal(t, want, cookieStrings(again.Cookies(u)), "%s: %s, loaded", step, u)
 
 				sent := j.sent(u)
 				require.Equal(t, want, cookieStrings(sent), "%s: %s", step, u)
+				require.ElementsMatch(t, cookieAttributes(sent), cookieAttributes(again.sent(u)), "%s: %s, loaded", step, u)
 
 				for _, c := range sent {
 					require.NotEmpty(t, c.Path, "%s: %s sent %s without its attributes", step, u, c.Name)
@@ -474,4 +481,61 @@ func TestMultiCookieJarPassesCookies(t *testing.T) {
 		},
 	}, core.ExtractCtxValue(got.Context(), "GOSCookies"))
 	assert.Empty(t, req.Header.Get("Cookie"), "the caller's request is left as is")
+}
+
+func TestCookieJarSaved(t *testing.T) {
+	j := newCookieJar()
+
+	u, err := url.Parse("http://www.example.com/")
+	require.NoError(t, err)
+
+	_, ok, err := j.saved(false)
+	require.NoError(t, err)
+	assert.False(t, ok, "nothing set yet")
+
+	set := func(raw string) {
+		c, err := http.ParseSetCookie(raw)
+		require.NoError(t, err)
+
+		j.SetCookies(u, []*http.Cookie{
+			c,
+		})
+	}
+
+	set("sid=1; Expires=Fri, 01 Jan 2100 00:00:00 GMT")
+	set("pref=a")
+
+	data, ok, err := j.saved(false)
+	require.NoError(t, err)
+	require.True(t, ok)
+	assert.JSONEq(t, `{"v":1,"cookies":[
+		{"name":"sid","value":"1","host":"www.example.com","path":"/","expires":"2100-01-01T00:00:00Z"},
+		{"name":"pref","value":"a","host":"www.example.com","path":"/"}
+	]}`, string(data))
+
+	set("sid=1; Expires=Fri, 01 Jan 2100 00:00:00 GMT")
+	_, ok, err = j.saved(false)
+	require.NoError(t, err)
+	assert.False(t, ok, "the same cookie set again is no change")
+
+	set("pref=b")
+	data, ok, err = j.saved(true)
+	require.NoError(t, err)
+	require.True(t, ok)
+	assert.JSONEq(t, `{"v":1,"cookies":[
+		{"name":"sid","value":"1","host":"www.example.com","path":"/","expires":"2100-01-01T00:00:00Z"}
+	]}`, string(data), "session cookies dropped")
+
+	set("sid=; Max-Age=0")
+	data, ok, err = j.saved(false)
+	require.NoError(t, err)
+	require.True(t, ok)
+	assert.JSONEq(t, `{"v":1,"cookies":[
+		{"name":"pref","value":"b","host":"www.example.com","path":"/"}
+	]}`, string(data), "a removed cookie is a change")
+}
+
+func TestCookieJarLoadErrors(t *testing.T) {
+	assert.Error(t, newCookieJar().load([]byte("{")))
+	assert.ErrorContains(t, newCookieJar().load([]byte(`{"v":2,"cookies":[]}`)), "unknown version 2")
 }
