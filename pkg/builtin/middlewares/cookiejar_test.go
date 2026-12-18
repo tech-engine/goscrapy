@@ -483,6 +483,62 @@ func TestMultiCookieJarPassesCookies(t *testing.T) {
 	assert.Empty(t, req.Header.Get("Cookie"), "the caller's request is left as is")
 }
 
+func TestMultiCookieJarRequestJar(t *testing.T) {
+	var rt http.RoundTripper
+
+	// a browser sets what its page changed in the jar, then answers with it
+	browser := middlewaremanager.MiddlewareFunc(func(req *http.Request) (*http.Response, error) {
+		if req.URL.Path != "/render" {
+			return cookieSite(req)
+		}
+
+		jar, ok := core.ExtractCtxValue(req.Context(), "GOSCookieJar").(http.CookieJar)
+		require.True(t, ok)
+
+		assert.Equal(t, []*http.Cookie{
+			{
+				Name:     "sid",
+				Value:    "1",
+				Domain:   "example.com",
+				Path:     "/",
+				HttpOnly: true,
+			},
+		}, jar.Cookies(req.URL), "with their attributes")
+
+		jar.SetCookies(req.URL, []*http.Cookie{
+			{
+				Name:     "sid",
+				Value:    "2",
+				Domain:   ".example.com",
+				Path:     "/",
+				HttpOnly: true,
+			},
+			{
+				Name:  "pref",
+				Value: "x",
+				Path:  "/",
+			},
+		})
+		assert.Equal(t, "sid=2; pref=x", sentCookie(t, rt, "acc1", "http://www.example.com/"), "set right away")
+
+		// a plain request changes it before the response gets back to the jar
+		_, err := jarGet(t, rt, "acc1", "http://www.example.com/plain", "sid=3; Domain=example.com; Path=/; HttpOnly")
+		require.NoError(t, err)
+
+		return cookieSite(req)
+	})
+
+	rt = MultiCookieJar(browser)
+
+	_, err := jarGet(t, rt, "acc1", "http://www.example.com/login", "sid=1; Domain=example.com; Path=/; HttpOnly")
+	require.NoError(t, err)
+
+	_, err = jarGet(t, rt, "acc1", "http://www.example.com/render", "sid=2; Domain=example.com; Path=/; HttpOnly", "pref=a; Path=/")
+	require.NoError(t, err)
+
+	assert.Equal(t, "sid=3; pref=a", sentCookie(t, rt, "acc1", "http://www.example.com/"), "the newer sid stays, a cookie the response has another value of is set")
+}
+
 func TestCookieJarSaved(t *testing.T) {
 	j := newCookieJar()
 

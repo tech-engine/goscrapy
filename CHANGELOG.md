@@ -8,6 +8,10 @@ GoScrapy follows [semver](https://semver.org). While we are on v0.x, a minor rel
 
 From v1.0.0 onwards, everything exported outside `internal/` stays backward compatible until v2. The `_examples`, log messages and the TUI layout aren't covered by this.
 
+## v1.10.0 (2026-12-19)
+
+- MultiCookieJar and PersistentCookieJar put the request's jar in its context, so a downloader that sets cookies itself, like a browser, reads the jar when its page opens and sets what the page changed. The cookies it set aren't taken from its response again.
+
 ## v1.9.0 (2026-12-18)
 
 ### New
