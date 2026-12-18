@@ -53,6 +53,8 @@ type fakeDriver struct {
 	basic bool
 	// what Document fails with
 	docErr error
+	// what Cookies returns, the default ones when nil
+	cookies []*http.Cookie
 }
 
 func (d *fakeDriver) Open(ctx context.Context) (Backend, error) {
@@ -229,6 +231,15 @@ func (p *fakePage) Captured(ctx context.Context) ([]Captured, error) {
 }
 
 func (p *fakePage) Cookies(ctx context.Context) ([]*http.Cookie, error) {
+	if p.d.cookies != nil {
+		var cookies []*http.Cookie
+		for _, c := range p.d.cookies {
+			cc := *c
+			cookies = append(cookies, &cc)
+		}
+		return cookies, nil
+	}
+
 	return []*http.Cookie{
 		{Name: "token", Value: "x", Domain: "example.com", Path: "/"},
 		{Name: "ad", Value: "1", Domain: "ads.example.net", Path: "/"},
@@ -828,4 +839,48 @@ func TestCookieBridge(t *testing.T) {
 	_, err = send(t.Context(), rt, Render(newRequest()))
 	require.NoError(t, err)
 	assert.Equal(t, "token=x", d.pages[1].cookie)
+}
+
+func TestCookieBridgeAttributes(t *testing.T) {
+	expires := time.Now().Add(time.Hour).UTC().Truncate(time.Second)
+	sid := &http.Cookie{
+		Name:     "sid",
+		Value:    "1",
+		Domain:   ".example.com",
+		Path:     "/",
+		Expires:  expires,
+		HttpOnly: true,
+		SameSite: http.SameSiteLaxMode,
+	}
+	host := &http.Cookie{
+		Name:   "host",
+		Value:  "2",
+		Domain: "example.com",
+		Path:   "/",
+		Secure: true,
+	}
+
+	d := &fakeDriver{
+		cookies: []*http.Cookie{
+			sid,
+			host,
+		},
+	}
+	p := New(d, nil)
+	defer p.Close()
+
+	rt := middlewares.MultiCookieJar(p)
+
+	_, err := send(t.Context(), rt, Render(newRequest().Url("https://example.com/start")))
+	require.NoError(t, err)
+	assert.Empty(t, d.pages[0].opts.Cookies)
+
+	// the page gets the jar's cookies as the browser set them, the host only one without Domain
+	_, err = send(t.Context(), rt, Render(newRequest().Url("https://example.com/start")))
+	require.NoError(t, err)
+	assert.Equal(t, "sid=1; host=2", d.pages[1].cookie)
+
+	want := *host
+	want.Domain = ""
+	assert.Equal(t, []*http.Cookie{sid, &want}, d.pages[1].opts.Cookies)
 }

@@ -249,6 +249,7 @@ func (p *Pool) render(ctx context.Context, req *http.Request, body []byte, s spe
 	opts := PageOptions{Block: block}
 	opts.Proxy, _ = core.ExtractCtxValue(req.Context(), "GOSProxy").(string)
 	opts.Hints, _ = core.ExtractCtxValue(req.Context(), "GOSHints").(map[string]string)
+	opts.Cookies = pageCookies(req)
 
 	if len(s.Capture) > 0 {
 		opts.Capture = func(u string) bool {
@@ -305,6 +306,22 @@ func (p *Pool) render(ctx context.Context, req *http.Request, body []byte, s spe
 		return nil, fmt.Errorf("browser: captured: %w", err)
 	}
 	return resp, nil
+}
+
+// pageCookies are the cookie jar's cookies of req, a domain cookie with the leading dot the browser
+// gives it
+func pageCookies(req *http.Request) []*http.Cookie {
+	jarCookies, _ := core.ExtractCtxValue(req.Context(), "GOSCookies").([]*http.Cookie)
+
+	var cookies []*http.Cookie
+	for _, c := range jarCookies {
+		pc := *c
+		if pc.Domain != "" {
+			pc.Domain = "." + strings.TrimPrefix(pc.Domain, ".")
+		}
+		cookies = append(cookies, &pc)
+	}
+	return cookies
 }
 
 // prepare sets the page up for the spec before it navigates

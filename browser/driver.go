@@ -37,6 +37,9 @@ type PageOptions struct {
 	Capture func(url string) bool
 	// the request's hints, for the driver's own
 	Hints map[string]string
+	// the cookie jar's cookies for the url with their attributes, Domain has a leading dot for a
+	// domain cookie and is empty for a host only one. The Cookie header has them too.
+	Cookies []*http.Cookie
 }
 
 // PageDriver drives a page, the pool turns the steps into its calls, one at a time
