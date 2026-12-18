@@ -3,7 +3,7 @@ module github.com/tech-engine/goscrapy
 go 1.26.0
 
 require (
-	charm.land/bubbletea/v2 v2.3.0
+	charm.land/bubbletea/v2 v2.4.1
 	charm.land/lipgloss/v2 v2.1.1
 	firebase.google.com/go/v4 v4.23.0
 	github.com/charmbracelet/x/ansi v0.12.1
@@ -12,7 +12,7 @@ require (
 	github.com/stretchr/testify v1.12.1
 	github.com/tidwall/gjson v1.21.3
 	go.mongodb.org/mongo-driver/v2 v2.11.0
-	golang.org/x/crypto v0.61.0
+	golang.org/x/crypto v0.62.0
 	golang.org/x/net v0.65.0
 	golang.org/x/sync v0.25.0
 	google.golang.org/api v0.319.0
