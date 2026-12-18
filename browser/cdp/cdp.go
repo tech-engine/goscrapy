@@ -15,6 +15,7 @@
 package cdp
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -31,6 +32,7 @@ import (
 	"time"
 	"unicode/utf8"
 
+	protocol "github.com/chromedp/cdproto"
 	cdproto "github.com/chromedp/cdproto/cdp"
 	"github.com/chromedp/cdproto/emulation"
 	"github.com/chromedp/cdproto/fetch"
@@ -181,6 +183,7 @@ func (b *backend) NewPage(ctx context.Context, opts browser.PageOptions) (browse
 	p := &page{
 		capture:  opts.Capture,
 		user:     proxy.User,
+		cookies:  opts.Cookies,
 		inflight: make(map[network.RequestID]cdproto.FrameID),
 		pending:  make(map[network.RequestID]*captured),
 		answered: make(map[fetch.RequestID]struct{}),
@@ -273,6 +276,8 @@ type page struct {
 	capture func(string) bool
 	block   []network.ResourceType
 	user    *url.Userinfo
+	// the cookie jar's, their copies in the Cookie header go with these attributes
+	cookies []*http.Cookie
 
 	mu sync.Mutex
 	// the frame each request is in
@@ -585,17 +590,13 @@ func (p *page) Navigate(ctx context.Context, method, u string, header http.Heade
 		setup = append(setup, call(emulation.SetUserAgentOverride, emulation.SetUserAgentOverrideParams{UserAgent: ua}))
 	}
 
-	if raw := header.Values("Cookie"); len(raw) > 0 {
-		cookies, err := http.ParseCookie(strings.Join(raw, "; "))
-		if err != nil {
-			return nil, core.Permanent(fmt.Errorf("cdp: %w", err))
-		}
+	cookies, err := cookieParams(u, p.cookies, header)
+	if err != nil {
+		return nil, err
+	}
 
-		params := network.SetCookiesParams{}
-		for _, c := range cookies {
-			params.Cookies = append(params.Cookies, &network.CookieParam{Name: c.Name, Value: c.Value, URL: u, Path: "/"})
-		}
-		setup = append(setup, call(network.SetCookies, params))
+	if len(cookies) > 0 {
+		setup = append(setup, setCookies(cookies))
 	}
 
 	extra := network.Headers{}
@@ -796,9 +797,115 @@ func (p *page) Cookies(ctx context.Context) ([]*http.Cookie, error) {
 		case network.CookieSameSiteNone:
 			hc.SameSite = http.SameSiteNoneMode
 		}
+
+		// Chrome keeps a quoted value with its quotes
+		if v := c.Value; len(v) > 1 && v[0] == '"' && v[len(v)-1] == '"' {
+			hc.Value = v[1 : len(v)-1]
+			hc.Quoted = true
+		}
 		cookies = append(cookies, hc)
 	}
 	return cookies, nil
+}
+
+// cookieParams are the Cookie header's cookies. The jar's copies go with their attributes, so Chrome
+// updates its own cookie instead of keeping a second one, the others host only on path /. A jar
+// cookie that isn't in the header isn't sent, e.g. a middleware after the jar replaced it.
+func cookieParams(u string, jar []*http.Cookie, header http.Header) ([]*network.CookieParam, error) {
+	raw := header.Values("Cookie")
+	if len(raw) == 0 {
+		return nil, nil
+	}
+
+	cookies, err := http.ParseCookie(strings.Join(raw, "; "))
+	if err != nil {
+		return nil, core.Permanent(fmt.Errorf("cdp: %w", err))
+	}
+
+	jar = slices.Clone(jar)
+	var params []*network.CookieParam
+	for _, c := range cookies {
+		i := slices.IndexFunc(jar, func(j *http.Cookie) bool {
+			return j != nil && j.Name == c.Name && j.Value == c.Value
+		})
+		if i < 0 {
+			params = append(params, &network.CookieParam{
+				Name:  c.Name,
+				Value: cookieValue(c),
+				URL:   u,
+				Path:  "/",
+			})
+			continue
+		}
+
+		params = append(params, jarParam(u, jar[i]))
+		jar[i] = nil
+	}
+	return params, nil
+}
+
+// jarParam is the jar's cookie c with its attributes
+func jarParam(u string, c *http.Cookie) *network.CookieParam {
+	param := &network.CookieParam{
+		Name:     c.Name,
+		Value:    cookieValue(c),
+		URL:      u,
+		Domain:   c.Domain,
+		Path:     cmp.Or(c.Path, "/"),
+		Secure:   c.Secure,
+		HTTPOnly: c.HttpOnly,
+		SameSite: sameSites[c.SameSite],
+	}
+
+	// Chrome drops SameSite=None without Secure, without SameSite it keeps the cookie
+	if param.SameSite == network.CookieSameSiteNone && !c.Secure {
+		param.SameSite = ""
+	}
+
+	if !c.Expires.IsZero() {
+		param.Expires = cdproto.TimeSinceEpoch(float64(c.Expires.UnixMicro()) / 1e6)
+	}
+	return param
+}
+
+var sameSites = map[http.SameSite]network.CookieSameSite{
+	http.SameSiteStrictMode: network.CookieSameSiteStrict,
+	http.SameSiteLaxMode:    network.CookieSameSiteLax,
+	http.SameSiteNoneMode:   network.CookieSameSiteNone,
+}
+
+// cookieValue is c's value as Chrome keeps it, a quoted one with its quotes
+func cookieValue(c *http.Cookie) string {
+	if c.Quoted {
+		return `"` + c.Value + `"`
+	}
+	return c.Value
+}
+
+// setCookies sets the cookies. Chrome drops the ones it doesn't allow, but one it can't take at all,
+// e.g. over 4096 bytes, fails them all. Then they're set one by one, without the ones it can't take.
+func setCookies(cookies []*network.CookieParam) chromedp.Action[chromedp.Void] {
+	return chromedp.Func(func(ctx context.Context, t *chromedp.Target) error {
+		_, err := cdproto.Call(ctx, t, network.SetCookies, network.SetCookiesParams{Cookies: cookies})
+		if !invalidParams(err) {
+			return err
+		}
+
+		for _, c := range cookies {
+			_, err := cdproto.Call(ctx, t, network.SetCookies, network.SetCookiesParams{Cookies: []*network.CookieParam{c}})
+			if err != nil && !invalidParams(err) {
+				return err
+			}
+		}
+		return nil
+	})
+}
+
+// invalidParams reports whether Chrome refused the call's params
+func invalidParams(err error) bool {
+	var e *protocol.Error
+	// JSON-RPC's invalid params
+	return errors.As(err, &e) && e.Code == -32602
 }
 
 // Close closes the tab, and disposes of its browser context unless a session owns it
