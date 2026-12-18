@@ -38,7 +38,8 @@ type PageOptions struct {
 	// the request's hints, for the driver's own
 	Hints map[string]string
 	// the cookie jar's cookies for the url with their attributes, Domain has a leading dot for a
-	// domain cookie and is empty for a host only one. The Cookie header has them too.
+	// domain cookie and is empty for a host only one. The Cookie header has them too, but not for a
+	// CookieSyncer, the pool sets them itself.
 	Cookies []*http.Cookie
 }
 
@@ -93,6 +94,18 @@ type URLBlocker interface {
 type DocumentTracker interface {
 	// Document returns the main document's response, nil for a document that has none, e.g. about:blank
 	Document(ctx context.Context) (*Document, error)
+}
+
+// CookieSyncer is a PageDriver that sets and reads its context's cookies, so the pool keeps them and the
+// cookie jar in step: before Navigate it sets what the jar changed, after the render the jar gets what
+// the page changed, deleted ones too. Without it the jar's cookies go with the Cookie header and
+// PageOptions.Cookies, and a render has all the page's cookies.
+type CookieSyncer interface {
+	// SetCookies sets cookies for u with their attributes, Domain as Cookies has it, empty for a host
+	// only one. One with MaxAge < 0 is deleted. One the browser refuses isn't set, it isn't an error.
+	SetCookies(ctx context.Context, u string, cookies []*http.Cookie) error
+	// CookiesFor returns the context's cookies sent to the urls, like Cookies
+	CookiesFor(ctx context.Context, urls []string) ([]*http.Cookie, error)
 }
 
 // Document is the main document's response

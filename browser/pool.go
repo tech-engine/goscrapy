@@ -88,6 +88,8 @@ type session struct {
 	lastUsed time.Time
 	// Pool.uses at the last use, orders the least recently used
 	used uint64
+	// set once, it has a lock of its own
+	cookies *cookieSync
 }
 
 // Stats is the pool's snapshot for the telemetry hub
@@ -283,29 +285,46 @@ func (p *Pool) render(ctx context.Context, req *http.Request, body []byte, s spe
 		return nil, err
 	}
 
+	header := req.Header
+	var cookies *cookieSync
+	if cs, ok := pd.(CookieSyncer); ok {
+		cookies = newCookieSync()
+		if sess != nil {
+			cookies = sess.cookies
+		}
+
+		if header, err = cookies.push(ctx, cs, req); err != nil {
+			return nil, err
+		}
+	}
+
 	// an empty method is a GET, as with net/http
-	doc, err := pd.Navigate(ctx, cmp.Or(req.Method, http.MethodGet), req.URL.String(), req.Header, body)
+	doc, err := pd.Navigate(ctx, cmp.Or(req.Method, http.MethodGet), req.URL.String(), header, body)
 	if err != nil {
 		return nil, fmt.Errorf("browser: navigate: %w", err)
 	}
 
 	res := &Result{}
-	page := &Page{ctx: ctx, req: req, driver: pd, res: res, doc: doc}
+	page := &Page{
+		ctx:     ctx,
+		req:     req,
+		driver:  pd,
+		res:     res,
+		doc:     doc,
+		cookies: cookies,
+	}
 	for i, st := range s.Steps {
 		if err := st.run(page); err != nil {
 			return nil, fmt.Errorf("browser: step %d %s: %w", i+1, st.Do, err)
 		}
 	}
 
-	resp, err := page.response(context.WithValue(req.Context(), resultKey{}, res))
-	if err != nil {
-		return nil, err
-	}
-
 	if res.Captured, err = pd.Captured(ctx); err != nil {
 		return nil, fmt.Errorf("browser: captured: %w", err)
 	}
-	return resp, nil
+
+	// last, so a render that fails doesn't sync the page's cookies
+	return page.response(context.WithValue(req.Context(), resultKey{}, res), true)
 }
 
 // pageCookies are the cookie jar's cookies of req, a domain cookie with the leading dot the browser
@@ -354,8 +373,9 @@ func prepare(ctx context.Context, pd PageDriver, s spec) error {
 	return nil
 }
 
-// response is the page as it is now, ctx is its request's
-func (p *Page) response(ctx context.Context) (*http.Response, error) {
+// response is the page as it is now, ctx is its request's. keep gives the cookies the page changed to
+// the jar, a snapshot only looks.
+func (p *Page) response(ctx context.Context, keep bool) (*http.Response, error) {
 	html, err := p.driver.HTML(p.ctx)
 	if err != nil {
 		return nil, fmt.Errorf("browser: html: %w", err)
@@ -371,14 +391,15 @@ func (p *Page) response(ctx context.Context) (*http.Response, error) {
 		return nil, fmt.Errorf("browser: url: %w", err)
 	}
 
-	cookies, err := p.driver.Cookies(p.ctx)
-	if err != nil {
-		return nil, fmt.Errorf("browser: cookies: %w", err)
-	}
-
 	doc, err := p.document()
 	if err != nil {
 		return nil, fmt.Errorf("browser: document: %w", err)
+	}
+
+	// last, so a response that fails doesn't sync them
+	cookies, err := p.setCookies(keep)
+	if err != nil {
+		return nil, fmt.Errorf("browser: cookies: %w", err)
 	}
 
 	// the body is the DOM as text, not what the server encoded
@@ -393,13 +414,7 @@ func (p *Page) response(ctx context.Context) (*http.Response, error) {
 	// the browser's cookies replace the document's, so a cookie jar around the downloader gets
 	// the ones scripts set too
 	header.Del("Set-Cookie")
-	host := p.req.URL.Hostname()
 	for _, c := range cookies {
-		// a host only cookie of the request's host stays one, the jar takes no Domain for an IP.
-		// The ones of other hosts keep theirs, so the jar drops them.
-		if c.Domain == host {
-			c.Domain = ""
-		}
 		if v := c.String(); v != "" {
 			header.Add("Set-Cookie", v)
 		}
@@ -420,6 +435,29 @@ func (p *Page) response(ctx context.Context) (*http.Response, error) {
 		ContentLength: int64(len(html)),
 		Request:       r,
 	}, nil
+}
+
+// setCookies are the cookies the response sets, the ones the context changed when the driver is a
+// CookieSyncer, else all the page's
+func (p *Page) setCookies(keep bool) ([]*http.Cookie, error) {
+	if p.cookies != nil {
+		return p.cookies.pull(p.ctx, p.driver, p.driver.(CookieSyncer), p.req, keep)
+	}
+
+	cookies, err := p.driver.Cookies(p.ctx)
+	if err != nil {
+		return nil, err
+	}
+
+	host := p.req.URL.Hostname()
+	for _, c := range cookies {
+		// a host only cookie of the request's host stays one, the jar takes no Domain for an IP.
+		// The ones of other hosts keep theirs, so the jar drops them.
+		if c.Domain == host {
+			c.Domain = ""
+		}
+	}
+	return cookies, nil
 }
 
 // document is the main document's response now, the page may have navigated by itself
@@ -479,7 +517,10 @@ func (p *Pool) acquire(ctx context.Context, jar, proxy string) (_ *backend, _ *s
 	if !ok {
 		ended = p.evict(b)
 		p.sessionID++
-		s = &session{id: strconv.Itoa(p.sessionID)}
+		s = &session{
+			id:      strconv.Itoa(p.sessionID),
+			cookies: newCookieSync(),
+		}
 		b.sessions[key] = s
 	}
 	s.inflight++

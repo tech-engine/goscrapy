@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -21,7 +22,9 @@ import (
 	"github.com/tech-engine/goscrapy/pkg/downloader"
 	"github.com/tech-engine/goscrapy/pkg/executor"
 	httpnative "github.com/tech-engine/goscrapy/pkg/executor_adapters/http_native"
+	"github.com/tech-engine/goscrapy/pkg/middlewaremanager"
 	"github.com/tech-engine/goscrapy/pkg/worker"
+	"golang.org/x/net/idna"
 )
 
 // the DSN the fake driver got last
@@ -55,6 +58,10 @@ type fakeDriver struct {
 	docErr error
 	// what Cookies returns, the default ones when nil
 	cookies []*http.Cookie
+	// pages are CookieSyncers that keep their context's cookies like a browser
+	sync bool
+	// the sessions' contexts
+	contexts map[string]*fakeContext
 }
 
 func (d *fakeDriver) Open(ctx context.Context) (Backend, error) {
@@ -87,6 +94,27 @@ func (b *fakeBackend) NewPage(ctx context.Context, opts PageOptions) (PageDriver
 
 	if b.d.basic {
 		return struct{ PageDriver }{p}, nil
+	}
+
+	if b.d.sync {
+		b.d.mu.Lock()
+		defer b.d.mu.Unlock()
+
+		fc := b.d.contexts[opts.Session]
+		if fc == nil {
+			fc = &fakeContext{}
+		}
+		if opts.Session != "" {
+			if b.d.contexts == nil {
+				b.d.contexts = make(map[string]*fakeContext)
+			}
+			b.d.contexts[opts.Session] = fc
+		}
+
+		return &syncPage{
+			fakePage: p,
+			context:  fc,
+		}, nil
 	}
 	return p, nil
 }
@@ -121,6 +149,8 @@ type fakePage struct {
 	body   []byte
 	// the main document, clicking #pass navigates to another and #blank to one without a response
 	doc *Document
+	// what SetCookies got
+	setCookies []*http.Cookie
 }
 
 func (p *fakePage) call(ctx context.Context, call string) error {
@@ -268,6 +298,168 @@ func (p *fakePage) Close() error {
 	p.d.active--
 	p.d.mu.Unlock()
 	return nil
+}
+
+// syncPage is a fakePage that keeps its context's cookies like a browser. Clicking "set <Set-Cookie>"
+// sets one for the page's URL like a script, "del <name>" deletes it.
+type syncPage struct {
+	*fakePage
+	context *fakeContext
+}
+
+func (p *syncPage) SetCookies(ctx context.Context, u string, cookies []*http.Cookie) error {
+	pu, err := url.Parse(u)
+	if err != nil {
+		return err
+	}
+
+	for _, c := range cookies {
+		p.setCookies = append(p.setCookies, c)
+		p.context.set(pu, c)
+	}
+	return p.call(ctx, "set_cookies")
+}
+
+func (p *syncPage) CookiesFor(ctx context.Context, urls []string) ([]*http.Cookie, error) {
+	var cookies []*http.Cookie
+	for _, u := range urls {
+		pu, err := url.Parse(u)
+		if err != nil {
+			return nil, err
+		}
+
+		for _, c := range p.context.sent(pu) {
+			if !slices.ContainsFunc(cookies, func(o *http.Cookie) bool {
+				return o.Domain == c.Domain && o.Path == c.Path && o.Name == c.Name
+			}) {
+				cookies = append(cookies, c)
+			}
+		}
+	}
+	return cookies, p.call(ctx, "cookies_for "+strings.Join(urls, " "))
+}
+
+func (p *syncPage) Cookies(ctx context.Context) ([]*http.Cookie, error) {
+	pu, err := url.Parse(p.url)
+	if err != nil {
+		return nil, err
+	}
+	return p.context.sent(pu), p.call(ctx, "cookies")
+}
+
+func (p *syncPage) Captured(ctx context.Context) ([]Captured, error) {
+	if err := p.call(ctx, "captured"); err != nil {
+		return nil, err
+	}
+	return p.fakePage.Captured(ctx)
+}
+
+func (p *syncPage) Click(ctx context.Context, sel string) error {
+	pu, err := url.Parse(p.url)
+	if err != nil {
+		return err
+	}
+
+	switch op, arg, _ := strings.Cut(sel, " "); op {
+	case "set":
+		c, err := http.ParseSetCookie(arg)
+		if err != nil {
+			return err
+		}
+		p.context.set(pu, c)
+	case "del":
+		p.context.del(arg)
+	}
+	return p.fakePage.Click(ctx, sel)
+}
+
+// fakeContext is a browser context's cookies
+type fakeContext struct {
+	mu      sync.Mutex
+	cookies []*http.Cookie
+}
+
+// set sets c for u like Chrome: host only without Domain, Secure over https, the expiry in seconds and
+// at most 400 days away. One with the value "refused" isn't set.
+func (fc *fakeContext) set(u *url.URL, c *http.Cookie) {
+	if c.Value == "refused" {
+		return
+	}
+
+	sc := *c
+	sc.Domain = cmp.Or(sc.Domain, fakeHost(u))
+	sc.Path = cmp.Or(sc.Path, "/")
+	sc.Secure = sc.Secure || u.Scheme == "https"
+	sc.MaxAge = 0
+	if !sc.Expires.IsZero() {
+		latest := time.Now().Add(400 * 24 * time.Hour)
+		if sc.Expires.After(latest) {
+			sc.Expires = latest
+		}
+		sc.Expires = sc.Expires.Truncate(time.Second)
+	}
+
+	fc.mu.Lock()
+	defer fc.mu.Unlock()
+
+	fc.cookies = slices.DeleteFunc(fc.cookies, func(o *http.Cookie) bool {
+		return o.Domain == sc.Domain && o.Path == sc.Path && o.Name == sc.Name
+	})
+	if c.MaxAge >= 0 {
+		fc.cookies = append(fc.cookies, &sc)
+	}
+}
+
+func (fc *fakeContext) del(name string) {
+	fc.mu.Lock()
+	defer fc.mu.Unlock()
+
+	fc.cookies = slices.DeleteFunc(fc.cookies, func(c *http.Cookie) bool {
+		return c.Name == name
+	})
+}
+
+// sent returns copies of the cookies sent to u
+func (fc *fakeContext) sent(u *url.URL) []*http.Cookie {
+	host := fakeHost(u)
+	path := cmp.Or(u.Path, "/")
+
+	fc.mu.Lock()
+	defer fc.mu.Unlock()
+
+	var cookies []*http.Cookie
+	for _, c := range fc.cookies {
+		domain := c.Domain == host || (strings.HasPrefix(c.Domain, ".") && (host == c.Domain[1:] || strings.HasSuffix(host, c.Domain)))
+		if !domain || !strings.HasPrefix(path, c.Path) || (c.Secure && u.Scheme != "https") {
+			continue
+		}
+
+		cc := *c
+		cookies = append(cookies, &cc)
+	}
+	return cookies
+}
+
+// fakeHost is u's host in punycode, as Chrome has it
+func fakeHost(u *url.URL) string {
+	host, err := idna.Lookup.ToASCII(u.Hostname())
+	if err != nil {
+		panic(err)
+	}
+	return host
+}
+
+// value returns the value of the context's cookie named name, "" without one
+func (fc *fakeContext) value(name string) string {
+	fc.mu.Lock()
+	defer fc.mu.Unlock()
+
+	for _, c := range fc.cookies {
+		if c.Name == name {
+			return c.Value
+		}
+	}
+	return ""
 }
 
 func newRequest() *core.Request {
@@ -883,4 +1075,587 @@ func TestCookieBridgeAttributes(t *testing.T) {
 	want := *host
 	want.Domain = ""
 	assert.Equal(t, []*http.Cookie{sid, &want}, d.pages[1].opts.Cookies)
+}
+
+// newSyncPool returns a pool whose pages keep cookies like a browser, behind a cookie jar and mw. A
+// request with plain in its query goes to a site that sets the cookies in its query's set instead.
+func newSyncPool(t *testing.T, opts *Options, mw middlewaremanager.Middleware) (*fakeDriver, http.RoundTripper) {
+	t.Helper()
+
+	d := &fakeDriver{sync: true}
+	p := New(d, opts)
+	t.Cleanup(func() {
+		p.Close()
+	})
+
+	var pool http.RoundTripper = p
+	if mw != nil {
+		pool = mw(p)
+	}
+
+	rt := middlewares.MultiCookieJar(middlewaremanager.MiddlewareFunc(func(req *http.Request) (*http.Response, error) {
+		if !req.URL.Query().Has("plain") {
+			return pool.RoundTrip(req)
+		}
+
+		resp := &http.Response{
+			StatusCode: http.StatusOK,
+			Header:     http.Header{},
+			Body:       http.NoBody,
+			Request:    req,
+		}
+		for _, c := range req.URL.Query()["set"] {
+			resp.Header.Add("Set-Cookie", c)
+		}
+		resp.Header.Set("X-Cookie", req.Header.Get("Cookie"))
+		return resp, nil
+	}))
+	return d, rt
+}
+
+// plain gets u without rendering, setting the cookies in set, and returns the Cookie header the jar sent
+func plain(t *testing.T, rt http.RoundTripper, jar, u string, set ...string) string {
+	t.Helper()
+
+	q := url.Values{
+		"plain": {"1"},
+		"set":   set,
+	}
+	req := (&core.Request{}).Url(u+"?"+q.Encode()).SetHeader("User-Agent", "goscrapy").CookieJar(jar)
+
+	resp, err := send(t.Context(), rt, req)
+	require.NoError(t, err)
+	return resp.Header.Get("X-Cookie")
+}
+
+func TestCookieSync(t *testing.T) {
+	d, rt := newSyncPool(t, nil, nil)
+
+	plain(t, rt, "", "http://example.com/", "sid=1; Domain=example.com; Path=/; HttpOnly")
+
+	// the page gets the jar's cookies with their attributes, not with the Cookie header
+	resp, err := send(t.Context(), rt, Render(newRequest()))
+	require.NoError(t, err)
+	assert.Empty(t, d.pages[0].cookie)
+	assert.Equal(t, []*http.Cookie{
+		{
+			Name:     "sid",
+			Value:    "1",
+			Domain:   ".example.com",
+			Path:     "/",
+			HttpOnly: true,
+		},
+	}, d.pages[0].setCookies)
+	assert.Empty(t, resp.Header.Values("Set-Cookie"), "nothing changed")
+
+	// the response has what the page changed, then the jar and the session agree on it
+	resp, err = send(t.Context(), rt, Steps().Click("set pref=a; Path=/").Render(newRequest().CookieJar("a")))
+	require.NoError(t, err)
+	assert.Equal(t, []string{"pref=a; Path=/"}, resp.Header.Values("Set-Cookie"))
+	assert.Equal(t, "pref=a", plain(t, rt, "a", "http://example.com/"))
+
+	_, err = send(t.Context(), rt, Render(newRequest().CookieJar("a")))
+	require.NoError(t, err)
+	assert.Empty(t, d.pages[2].setCookies)
+}
+
+func TestCookieSyncStalePush(t *testing.T) {
+	started, unblock := make(chan struct{}), make(chan struct{})
+	waiting, navigated := make(chan struct{}), make(chan struct{})
+	d, rt := newSyncPool(t, &Options{MaxPages: 1}, func(next http.RoundTripper) http.RoundTripper {
+		return middlewaremanager.MiddlewareFunc(func(req *http.Request) (*http.Response, error) {
+			if req.URL.Path == "/second" {
+				close(waiting)
+				return next.RoundTrip(req)
+			}
+
+			// the first's response gets back to the jar once the second page opened
+			resp, err := next.RoundTrip(req)
+			<-navigated
+			return resp, err
+		})
+	})
+	d.hook = func(ctx context.Context, call string) error {
+		switch {
+		case call == "wait_visible .busy":
+			close(started)
+			<-unblock
+		case strings.HasPrefix(call, "navigate http://example.com/second"):
+			close(navigated)
+		}
+		return nil
+	}
+
+	plain(t, rt, "a", "http://example.com/", "sid=1; Path=/")
+
+	// a script of the first page rotates sid once it goes on
+	first := make(chan error)
+	go func() {
+		_, err := send(t.Context(), rt, Steps().WaitFor(".busy").Click("set sid=2; Path=/").Render(newRequest().CookieJar("a")))
+		first <- err
+	}()
+	<-started
+
+	// the second was sent with sid=1 and waits for a page meanwhile
+	second := make(chan error)
+	go func() {
+		_, err := send(t.Context(), rt, Render(newRequest().Url("http://example.com/second").CookieJar("a")))
+		second <- err
+	}()
+	<-waiting
+
+	close(unblock)
+	require.NoError(t, <-first)
+	require.NoError(t, <-second)
+
+	assert.Empty(t, d.pages[1].setCookies, "the context has the newer sid")
+	assert.Equal(t, "2", d.contexts[d.pages[1].opts.Session].value("sid"))
+	assert.Equal(t, "sid=2", plain(t, rt, "a", "http://example.com/"))
+}
+
+func TestCookieSyncPlainChange(t *testing.T) {
+	d, rt := newSyncPool(t, nil, nil)
+	d.hook = func(ctx context.Context, call string) error {
+		if call == "wait_visible .busy" {
+			// a plain request changes sid while the page renders
+			plain(t, rt, "a", "http://example.com/", "sid=3; Path=/")
+		}
+		return nil
+	}
+
+	plain(t, rt, "a", "http://example.com/", "sid=1; Path=/")
+
+	resp, err := send(t.Context(), rt, Steps().WaitFor(".busy").Render(newRequest().CookieJar("a")))
+	require.NoError(t, err)
+	assert.Empty(t, resp.Header.Values("Set-Cookie"), "the page didn't change sid")
+	assert.Equal(t, "sid=3", plain(t, rt, "a", "http://example.com/"), "the newer sid stays")
+
+	_, err = send(t.Context(), rt, Render(newRequest().CookieJar("a")))
+	require.NoError(t, err)
+	assert.Equal(t, "3", d.contexts[d.pages[1].opts.Session].value("sid"), "the next page gets it")
+}
+
+func TestCookieSyncDeleted(t *testing.T) {
+	d, rt := newSyncPool(t, nil, nil)
+
+	plain(t, rt, "a", "https://example.com/", "sid=1; Path=/", "pref=1; Path=/prefs; Secure", "big=refused; Path=/")
+
+	// the context gets pref on its path and refuses big
+	_, err := send(t.Context(), rt, Render(newRequest().Url("https://example.com/prefs/start").CookieJar("a")))
+	require.NoError(t, err)
+
+	// a logout deletes sid, pref of another path and big the context never had aren't deleted
+	resp, err := send(t.Context(), rt, Steps().Click("del sid").Render(newRequest().Url("https://example.com/start").CookieJar("a")))
+	require.NoError(t, err)
+	assert.Equal(t, []string{"sid=; Path=/; Max-Age=0"}, resp.Header.Values("Set-Cookie"))
+	assert.Contains(t, d.pages[1].calls, "cookies_for https://example.com/ https://example.com/prefs")
+	assert.Equal(t, "pref=1; big=refused", plain(t, rt, "a", "https://example.com/prefs/x"))
+}
+
+func TestCookieSyncBrowserChanges(t *testing.T) {
+	d, rt := newSyncPool(t, nil, nil)
+
+	plain(t, rt, "a", "http://example.com/", "sid=1; Path=/; Max-Age=43200000")
+
+	// the browser keeps it Secure over https and caps the expiry at 400 days, neither is a change
+	for range 2 {
+		resp, err := send(t.Context(), rt, Render(newRequest().Url("https://example.com/start").CookieJar("a")))
+		require.NoError(t, err)
+		assert.Empty(t, resp.Header.Values("Set-Cookie"))
+	}
+	assert.Len(t, d.pages[0].setCookies, 1)
+	assert.Empty(t, d.pages[1].setCookies, "the jar didn't change")
+	assert.Equal(t, "sid=1", plain(t, rt, "a", "http://example.com/"), "still sent over http")
+}
+
+func TestCookieSyncOwnCookies(t *testing.T) {
+	// a middleware after the jar replaces cf, like Clearance, and takes t out
+	d, rt := newSyncPool(t, nil, func(next http.RoundTripper) http.RoundTripper {
+		return middlewaremanager.MiddlewareFunc(func(req *http.Request) (*http.Response, error) {
+			cookie := strings.Replace(req.Header.Get("Cookie"), "cf=old", "cf=new", 1)
+			req.Header.Set("Cookie", strings.Replace(cookie, "; t=1", "", 1))
+			return next.RoundTrip(req)
+		})
+	})
+
+	plain(t, rt, "a", "http://example.com/", "cf=old; Domain=example.com; Path=/", "sid=1; Path=/", "t=1; Path=/")
+
+	resp, err := send(t.Context(), rt, Render(newRequest().CookieJar("a")))
+	require.NoError(t, err)
+	assert.Equal(t, []*http.Cookie{
+		{
+			Name:  "cf",
+			Value: "new",
+			Path:  "/",
+		},
+		{
+			Name:  "sid",
+			Value: "1",
+			Path:  "/",
+		},
+	}, d.pages[0].setCookies, "the header's own host only, the jar's cf and t aren't set")
+	assert.Empty(t, resp.Header.Values("Set-Cookie"), "the request's own cookie isn't the page's")
+	assert.Equal(t, "cf=old; sid=1; t=1", plain(t, rt, "a", "http://example.com/"))
+}
+
+func TestCookieSyncSnapshot(t *testing.T) {
+	_, rt := newSyncPool(t, nil, nil)
+
+	resp, err := send(t.Context(), rt, Steps().Click("set pref=a; Path=/").Run(snapshotScript).Render(newRequest()))
+	require.NoError(t, err)
+
+	res := resp.Request.Context().Value(resultKey{}).(*Result)
+	snap, ok := res.Values["snap"].(core.IResponseReader)
+	require.True(t, ok)
+	assert.Len(t, snap.Cookies(), 1, "the snapshot has the page's change")
+	assert.Equal(t, []string{"pref=a; Path=/"}, resp.Header.Values("Set-Cookie"), "the response too")
+}
+
+func TestCookieSyncConcurrent(t *testing.T) {
+	d, rt := newSyncPool(t, nil, nil)
+
+	// the pages of a session read their cookies back at once
+	var arrived sync.WaitGroup
+	arrived.Add(defaultMaxPages)
+	d.hook = func(ctx context.Context, call string) error {
+		if strings.HasPrefix(call, "click set") {
+			arrived.Done()
+			arrived.Wait()
+		}
+		return nil
+	}
+
+	// they sync one at a time, each one's cookie reaches the jar
+	var wg sync.WaitGroup
+	for i := range defaultMaxPages {
+		wg.Go(func() {
+			set := fmt.Sprintf("set c%d=1; Path=/", i)
+			_, err := send(t.Context(), rt, Steps().Click(set).Render(newRequest().CookieJar("a")))
+			assert.NoError(t, err)
+		})
+	}
+	wg.Wait()
+
+	sent := plain(t, rt, "a", "http://example.com/")
+	for i := range defaultMaxPages {
+		assert.Contains(t, sent, fmt.Sprintf("c%d=1", i))
+	}
+}
+
+// navigateParent goes on to example.com
+func navigateParent(ctx context.Context, p *Page) error {
+	return p.Navigate("http://example.com/x")
+}
+
+func TestCookieSyncOtherHost(t *testing.T) {
+	d, rt := newSyncPool(t, nil, nil)
+	www := newRequest().Url("http://www.example.com/start").CookieJar("a")
+
+	// a host only cookie of example.com can't be set from www, it'd be a domain cookie
+	resp, err := send(t.Context(), rt, Steps().Run(navigateParent).Click("set sid=1; Path=/").Render(www))
+	require.NoError(t, err)
+	assert.Empty(t, resp.Header.Values("Set-Cookie"))
+	assert.Empty(t, plain(t, rt, "a", "http://www.example.com/"))
+
+	_, err = send(t.Context(), rt, Render(www))
+	require.NoError(t, err)
+	assert.Empty(t, d.pages[1].setCookies, "no second copy")
+
+	// a render on that host gives it to the jar
+	resp, err = send(t.Context(), rt, Render(newRequest().CookieJar("a")))
+	require.NoError(t, err)
+	assert.Equal(t, []string{"sid=1; Path=/"}, resp.Header.Values("Set-Cookie"))
+	assert.Equal(t, "sid=1", plain(t, rt, "a", "http://example.com/"))
+	assert.Empty(t, plain(t, rt, "a", "http://www.example.com/"))
+
+	// a change there waits for a render on that host too
+	_, err = send(t.Context(), rt, Steps().Run(navigateParent).Click("set sid=2; Path=/").Render(www))
+	require.NoError(t, err)
+	assert.Equal(t, "sid=1", plain(t, rt, "a", "http://example.com/"))
+
+	_, err = send(t.Context(), rt, Render(newRequest().CookieJar("a")))
+	require.NoError(t, err)
+	assert.Equal(t, "sid=2", plain(t, rt, "a", "http://example.com/"))
+
+	// and so does a deletion, the jar's sid doesn't come back meanwhile
+	resp, err = send(t.Context(), rt, Steps().Run(navigateParent).Click("del sid").Render(www))
+	require.NoError(t, err)
+	assert.Empty(t, resp.Header.Values("Set-Cookie"), "it'd delete www's own")
+
+	resp, err = send(t.Context(), rt, Render(newRequest().CookieJar("a")))
+	require.NoError(t, err)
+	assert.Equal(t, []string{"sid=; Path=/; Max-Age=0"}, resp.Header.Values("Set-Cookie"))
+	assert.Empty(t, plain(t, rt, "a", "http://example.com/"))
+}
+
+// navigateOther goes on to www.other.org
+func navigateOther(ctx context.Context, p *Page) error {
+	return p.Navigate("http://www.other.org/x")
+}
+
+func TestCookieSyncOtherSite(t *testing.T) {
+	_, rt := newSyncPool(t, nil, nil)
+	other := newRequest().Url("http://www.other.org/start").CookieJar("a")
+
+	resp, err := send(t.Context(), rt, Steps().Run(navigateOther).Click("set sid=1; Domain=.other.org; Path=/").Render(newRequest().CookieJar("a")))
+	require.NoError(t, err)
+	assert.Equal(t, []string{"sid=1; Path=/; Domain=other.org"}, resp.Header.Values("Set-Cookie"), "the jar drops it, it's another site's")
+	assert.Empty(t, plain(t, rt, "a", "http://www.other.org/"))
+
+	// a render there gives it to the jar
+	_, err = send(t.Context(), rt, Render(other))
+	require.NoError(t, err)
+	assert.Equal(t, "sid=1", plain(t, rt, "a", "http://www.other.org/"))
+
+	// a change waits for a render there too
+	_, err = send(t.Context(), rt, Steps().Run(navigateOther).Click("set sid=2; Domain=.other.org; Path=/").Render(newRequest().CookieJar("a")))
+	require.NoError(t, err)
+	assert.Equal(t, "sid=1", plain(t, rt, "a", "http://www.other.org/"))
+
+	_, err = send(t.Context(), rt, Render(other))
+	require.NoError(t, err)
+	assert.Equal(t, "sid=2", plain(t, rt, "a", "http://www.other.org/"))
+
+	// and so does a deletion, the jar's sid doesn't come back meanwhile
+	_, err = send(t.Context(), rt, Steps().Run(navigateOther).Click("del sid").Render(newRequest().CookieJar("a")))
+	require.NoError(t, err)
+
+	resp, err = send(t.Context(), rt, Render(other))
+	require.NoError(t, err)
+	assert.Equal(t, []string{"sid=; Path=/; Domain=other.org; Max-Age=0"}, resp.Header.Values("Set-Cookie"))
+	assert.Empty(t, plain(t, rt, "a", "http://www.other.org/"))
+}
+
+func TestCookieSyncJarDeleted(t *testing.T) {
+	d, rt := newSyncPool(t, nil, nil)
+
+	plain(t, rt, "a", "http://example.com/", "sid=1; Domain=example.com; Path=/", "pref=1; Path=/")
+
+	_, err := send(t.Context(), rt, Render(newRequest().SetHeader("Cookie", "own=1").CookieJar("a")))
+	require.NoError(t, err)
+
+	// a plain logout deletes sid in the session too, the request's own cookie isn't the jar's
+	plain(t, rt, "a", "http://example.com/", "sid=; Domain=example.com; Path=/; Max-Age=0")
+
+	_, err = send(t.Context(), rt, Render(newRequest().CookieJar("a")))
+	require.NoError(t, err)
+	assert.Equal(t, []*http.Cookie{
+		{
+			Name:   "sid",
+			Domain: ".example.com",
+			Path:   "/",
+			Secure: true,
+			MaxAge: -1,
+		},
+	}, d.pages[1].setCookies)
+
+	fc := d.contexts[d.pages[1].opts.Session]
+	assert.Empty(t, fc.value("sid"))
+	assert.Equal(t, "1", fc.value("pref"))
+	assert.Equal(t, "1", fc.value("own"))
+}
+
+func TestCookieSyncRefused(t *testing.T) {
+	_, rt := newSyncPool(t, nil, nil)
+
+	plain(t, rt, "a", "http://example.com/", "sid=1; Path=/")
+	_, err := send(t.Context(), rt, Render(newRequest().CookieJar("a")))
+	require.NoError(t, err)
+
+	// the browser refuses the jar's new sid and keeps its old one, which isn't the page's
+	plain(t, rt, "a", "http://example.com/", "sid=refused; Path=/")
+	resp, err := send(t.Context(), rt, Render(newRequest().CookieJar("a")))
+	require.NoError(t, err)
+	assert.Empty(t, resp.Header.Values("Set-Cookie"))
+	assert.Equal(t, "sid=refused", plain(t, rt, "a", "http://example.com/"))
+}
+
+func TestCookieSyncIDN(t *testing.T) {
+	d, rt := newSyncPool(t, nil, nil)
+
+	plain(t, rt, "a", "http://bücher.example/", "sid=1; Path=/")
+
+	// the browser has the host in punycode, its host only cookies stay host only
+	resp, err := send(t.Context(), rt, Steps().Click("set p=1; Path=/").Render(newRequest().Url("http://bücher.example/start").CookieJar("a")))
+	require.NoError(t, err)
+	assert.Len(t, d.pages[0].setCookies, 1)
+	assert.Equal(t, []string{"p=1; Path=/"}, resp.Header.Values("Set-Cookie"))
+	assert.Empty(t, plain(t, rt, "a", "http://sub.bücher.example/"))
+
+	resp, err = send(t.Context(), rt, Render(newRequest().Url("http://bücher.example/start").CookieJar("a")))
+	require.NoError(t, err)
+	assert.Empty(t, d.pages[1].setCookies, "agreed on")
+	assert.Empty(t, resp.Header.Values("Set-Cookie"))
+}
+
+func TestCookieSyncOwnOverDropped(t *testing.T) {
+	d, rt := newSyncPool(t, nil, nil)
+
+	plain(t, rt, "a", "http://example.com/", "sid=1; Path=/")
+	_, err := send(t.Context(), rt, Render(newRequest().CookieJar("a")))
+	require.NoError(t, err)
+
+	// the jar drops sid, the request sends its own
+	plain(t, rt, "a", "http://example.com/", "sid=; Path=/; Max-Age=0")
+	_, err = send(t.Context(), rt, Render(newRequest().SetHeader("Cookie", "sid=abc").CookieJar("a")))
+	require.NoError(t, err)
+	assert.Equal(t, "abc", d.contexts[d.pages[1].opts.Session].value("sid"))
+}
+
+func TestCookieSyncOwnName(t *testing.T) {
+	d, rt := newSyncPool(t, nil, nil)
+
+	plain(t, rt, "a", "http://example.com/", "sid=1; Path=/")
+
+	// the header has both, the request's own goes
+	_, err := send(t.Context(), rt, Render(newRequest().SetHeader("Cookie", "sid=abc").CookieJar("a")))
+	require.NoError(t, err)
+	assert.Len(t, d.pages[0].setCookies, 1)
+	assert.Equal(t, "abc", d.contexts[d.pages[0].opts.Session].value("sid"))
+}
+
+func TestCookieSyncWaitGivesUp(t *testing.T) {
+	d, rt := newSyncPool(t, nil, nil)
+
+	var once sync.Once
+	started, unblock := make(chan struct{}), make(chan struct{})
+	d.hook = func(ctx context.Context, call string) error {
+		if call == "set_cookies" {
+			once.Do(func() {
+				close(started)
+			})
+			<-unblock
+		}
+		return nil
+	}
+	defer close(unblock)
+
+	plain(t, rt, "a", "http://example.com/", "sid=1; Path=/")
+
+	// the first page of the session hangs while it sets its cookies
+	go send(t.Context(), rt, Render(newRequest().CookieJar("a")))
+	<-started
+
+	// the second waits for its turn until its deadline
+	ctx, cancel := context.WithTimeout(t.Context(), 100*time.Millisecond)
+	defer cancel()
+
+	second := make(chan error)
+	go func() {
+		_, err := send(ctx, rt, Render(newRequest().CookieJar("a")))
+		second <- err
+	}()
+
+	select {
+	case err := <-second:
+		assert.ErrorIs(t, err, context.DeadlineExceeded)
+	case <-time.After(5 * time.Second):
+		t.Fatal("the second page waited past its deadline")
+	}
+}
+
+// watchedJar is a request's jar that tells when its cookies are read
+type watchedJar struct {
+	http.CookieJar
+	read func()
+}
+
+func (j watchedJar) Cookies(u *url.URL) []*http.Cookie {
+	j.read()
+	return j.CookieJar.Cookies(u)
+}
+
+func TestCookieSyncJarReadInTurn(t *testing.T) {
+	var readOnce sync.Once
+	read := make(chan struct{})
+	d, rt := newSyncPool(t, nil, func(next http.RoundTripper) http.RoundTripper {
+		return middlewaremanager.MiddlewareFunc(func(req *http.Request) (*http.Response, error) {
+			if req.URL.Path == "/second" {
+				jar := core.ExtractCtxValue(req.Context(), "GOSCookieJar").(http.CookieJar)
+				ctx := core.InjectCtxValue(req.Context(), "GOSCookieJar", watchedJar{
+					CookieJar: jar,
+					read: func() {
+						readOnce.Do(func() {
+							close(read)
+						})
+					},
+				})
+				req = req.WithContext(ctx)
+			}
+			return next.RoundTrip(req)
+		})
+	})
+
+	plain(t, rt, "a", "http://example.com/", "sid=1; Path=/")
+	_, err := send(t.Context(), rt, Render(newRequest().CookieJar("a")))
+	require.NoError(t, err)
+	plain(t, rt, "a", "http://example.com/", "sid=2; Path=/")
+
+	// the first page rotates sid and hangs while it reads its cookies back
+	var once sync.Once
+	pulling, unblock := make(chan struct{}), make(chan struct{})
+	d.hook = func(ctx context.Context, call string) error {
+		if call == "cookies" {
+			once.Do(func() {
+				close(pulling)
+				<-unblock
+			})
+		}
+		return nil
+	}
+
+	first := make(chan error)
+	go func() {
+		_, err := send(t.Context(), rt, Steps().Click("set sid=3; Path=/").Render(newRequest().CookieJar("a")))
+		first <- err
+	}()
+	<-pulling
+
+	// the second reads the jar in its turn, after the first gave it sid=3
+	second := make(chan error)
+	go func() {
+		_, err := send(t.Context(), rt, Render(newRequest().Url("http://example.com/second").CookieJar("a")))
+		second <- err
+	}()
+
+	select {
+	case <-read:
+	case <-time.After(300 * time.Millisecond):
+	}
+	close(unblock)
+	require.NoError(t, <-first)
+	require.NoError(t, <-second)
+
+	fc := d.contexts[d.pages[2].opts.Session]
+	assert.Equal(t, "3", fc.value("sid"))
+	assert.Empty(t, d.pages[2].setCookies)
+}
+
+func TestCookieSyncFailedRender(t *testing.T) {
+	// without a jar of ours, the response gives the changes to the one around
+	d := &fakeDriver{sync: true}
+	p := New(d, nil)
+	t.Cleanup(func() {
+		p.Close()
+	})
+
+	d.docErr = errors.New("page closed")
+	_, err := send(t.Context(), p, Steps().Click("set sid=1; Path=/").Render(newRequest().CookieJar("a")))
+	require.Error(t, err)
+	d.docErr = nil
+
+	d.hook = func(ctx context.Context, call string) error {
+		if call == "captured" {
+			return errors.New("page closed")
+		}
+		return nil
+	}
+	_, err = send(t.Context(), p, Render(newRequest().CookieJar("a")))
+	require.Error(t, err)
+	d.hook = nil
+
+	// both failed, so sid=1 is still a change
+	resp, err := send(t.Context(), p, Render(newRequest().CookieJar("a")))
+	require.NoError(t, err)
+	assert.Equal(t, []string{"sid=1; Path=/"}, resp.Header.Values("Set-Cookie"))
 }

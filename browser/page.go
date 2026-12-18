@@ -19,6 +19,8 @@ type Page struct {
 	driver PageDriver
 	res    *Result
 	doc    *Document
+	// keeps the context's cookies and the jar in step, nil when the driver can't
+	cookies *cookieSync
 }
 
 // WaitFor waits until sel is visible
@@ -113,7 +115,7 @@ func (p *Page) HTML() ([]byte, error) {
 // Snapshot returns the page as it is now as a response, like the one the render returns,
 // so selectors and gosm work on it
 func (p *Page) Snapshot() (core.IResponseReader, error) {
-	resp, err := p.response(p.req.Context())
+	resp, err := p.response(p.req.Context(), false)
 	if err != nil {
 		return nil, err
 	}
