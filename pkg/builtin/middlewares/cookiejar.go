@@ -47,7 +47,8 @@ type jarCookie struct {
 	Secure   bool      `json:"secure,omitzero"`
 	HttpOnly bool      `json:"http_only,omitzero"`
 	// Strict, Lax or None
-	SameSite string `json:"same_site,omitzero"`
+	SameSite    string `json:"same_site,omitzero"`
+	Partitioned bool   `json:"partitioned,omitzero"`
 	// the order they were set in
 	seq uint64
 }
@@ -117,15 +118,16 @@ func (j *cookieJar) setCookies(u *url.URL, cookies []*http.Cookie, now time.Time
 		}
 
 		jc := &jarCookie{
-			Name:     c.Name,
-			Value:    c.Value,
-			Quoted:   c.Quoted,
-			Host:     host,
-			Domain:   domain,
-			Path:     path,
-			Expires:  c.Expires,
-			Secure:   c.Secure,
-			HttpOnly: c.HttpOnly,
+			Name:        c.Name,
+			Value:       c.Value,
+			Quoted:      c.Quoted,
+			Host:        host,
+			Domain:      domain,
+			Path:        path,
+			Expires:     c.Expires,
+			Secure:      c.Secure,
+			HttpOnly:    c.HttpOnly,
+			Partitioned: c.Partitioned,
 		}
 
 		for name, mode := range sameSiteModes {
@@ -336,15 +338,16 @@ func (c *jarCookie) sendsTo(https bool, host, path string) bool {
 // cookie is c as a Set-Cookie gives it
 func (c *jarCookie) cookie() *http.Cookie {
 	return &http.Cookie{
-		Name:     c.Name,
-		Value:    c.Value,
-		Quoted:   c.Quoted,
-		Domain:   c.Domain,
-		Path:     c.Path,
-		Expires:  c.Expires,
-		Secure:   c.Secure,
-		HttpOnly: c.HttpOnly,
-		SameSite: sameSiteModes[c.SameSite],
+		Name:        c.Name,
+		Value:       c.Value,
+		Quoted:      c.Quoted,
+		Domain:      c.Domain,
+		Path:        c.Path,
+		Expires:     c.Expires,
+		Secure:      c.Secure,
+		HttpOnly:    c.HttpOnly,
+		SameSite:    sameSiteModes[c.SameSite],
+		Partitioned: c.Partitioned,
 	}
 }
 
