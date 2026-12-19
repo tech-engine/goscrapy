@@ -103,6 +103,8 @@ type DocumentTracker interface {
 type CookieSyncer interface {
 	// SetCookies sets cookies for u with their attributes, Domain as Cookies has it, empty for a host
 	// only one. One with MaxAge < 0 is deleted. One the browser refuses isn't set, it isn't an error.
+	// A browser with more than one copy of a cookie, e.g. partitioned and not, keeps the one set, all
+	// of them when it refuses it.
 	SetCookies(ctx context.Context, u string, cookies []*http.Cookie) error
 	// CookiesFor returns the context's cookies sent to the urls, like Cookies
 	CookiesFor(ctx context.Context, urls []string) ([]*http.Cookie, error)
