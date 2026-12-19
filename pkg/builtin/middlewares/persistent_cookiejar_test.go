@@ -172,6 +172,44 @@ func TestPersistentCookieJar(t *testing.T) {
 	require.NoError(t, closeJar(t, rt))
 }
 
+func TestPersistentCookieJarLoaded(t *testing.T) {
+	store := newMemStore()
+
+	rt := PersistentCookieJar(store)(cookieSite)
+	_, err := jarGet(t, rt, "acc1", "http://www.example.com/", "sid=1; Max-Age=3600", "pref=a; Max-Age=3600")
+	require.NoError(t, err)
+	require.NoError(t, closeJar(t, rt))
+
+	// a browser asks the jar what it loaded, to tell what it got in this run
+	var loaded []*http.Cookie
+	browser := middlewaremanager.MiddlewareFunc(func(req *http.Request) (*http.Response, error) {
+		jar, ok := core.ExtractCtxValue(req.Context(), "GOSCookieJar").(interface {
+			Loaded(u *url.URL) []*http.Cookie
+		})
+		require.True(t, ok)
+
+		loaded = jar.Loaded(req.URL)
+		return cookieSite(req)
+	})
+
+	rt = PersistentCookieJar(store)(browser)
+	defer closeJar(t, rt)
+
+	_, err = jarGet(t, rt, "acc1", "http://www.example.com/", "sid=2; Max-Age=3600")
+	require.NoError(t, err)
+
+	assert.Equal(t, "sid=2; pref=a", sentCookie(t, rt, "acc1", "http://www.example.com/"))
+	require.Len(t, loaded, 2)
+	assert.Equal(t, "sid", loaded[0].Name)
+	assert.Equal(t, "1", loaded[0].Value)
+	assert.Equal(t, "pref", loaded[1].Name)
+
+	// a jar of this run only has none
+	_, err = jarGet(t, MultiCookieJar(browser), "acc1", "http://www.example.com/", "sid=1")
+	require.NoError(t, err)
+	assert.Empty(t, loaded)
+}
+
 func TestPersistentCookieJarSaves(t *testing.T) {
 	store := newMemStore()
 	rt := PersistentCookieJar(store, CookieJarOpts{
