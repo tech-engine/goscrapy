@@ -3,12 +3,12 @@ module fingerprint_spoofing
 go 1.26.0
 
 require (
-	github.com/tech-engine/goscrapy v1.8.0
-	github.com/tech-engine/goscrapy/downloader/azuretls v0.1.1
+	github.com/tech-engine/goscrapy v1.10.1
+	github.com/tech-engine/goscrapy/downloader/azuretls v0.2.0
 )
 
 require (
-	charm.land/bubbletea/v2 v2.3.0 // indirect
+	charm.land/bubbletea/v2 v2.4.1 // indirect
 	charm.land/lipgloss/v2 v2.1.1 // indirect
 	github.com/Noooste/azuretls-client v1.13.2 // indirect
 	github.com/Noooste/fhttp v1.0.15 // indirect
@@ -37,7 +37,7 @@ require (
 	github.com/gocarina/gocsv v0.0.0-20261212214654-b282c2f0144e // indirect
 	github.com/golang/groupcache v0.0.0-20241129210726-2c02b8208cf8 // indirect
 	github.com/google/gopacket v1.1.19 // indirect
-	github.com/klauspost/compress v1.20.5 // indirect
+	github.com/klauspost/compress v1.21.0 // indirect
 	github.com/lucasb-eyer/go-colorful v1.4.1 // indirect
 	github.com/mattn/go-colorable v0.1.16 // indirect
 	github.com/mattn/go-isatty v0.0.24 // indirect
@@ -47,7 +47,7 @@ require (
 	github.com/refraction-networking/utls v1.8.2 // indirect
 	github.com/rivo/uniseg v0.4.7 // indirect
 	github.com/xo/terminfo v1.0.0 // indirect
-	golang.org/x/crypto v0.61.0 // indirect
+	golang.org/x/crypto v0.62.0 // indirect
 	golang.org/x/net v0.65.0 // indirect
 	golang.org/x/sync v0.25.0 // indirect
 	golang.org/x/sys v0.51.0 // indirect
