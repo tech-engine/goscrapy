@@ -60,6 +60,8 @@ type fakeDriver struct {
 	cookies []*http.Cookie
 	// pages are CookieSyncers that keep their context's cookies like a browser
 	sync bool
+	// sync pages list each cookie twice
+	repeat bool
 	// the sessions' contexts
 	contexts map[string]*fakeContext
 }
@@ -315,13 +317,13 @@ func (p *syncPage) SetCookies(ctx context.Context, u string, cookies []*http.Coo
 
 	for _, c := range cookies {
 		p.setCookies = append(p.setCookies, c)
-		p.context.set(pu, c)
+		p.context.set(pu, c, true)
 	}
 	return p.call(ctx, "set_cookies")
 }
 
 func (p *syncPage) CookiesFor(ctx context.Context, urls []string) ([]*http.Cookie, error) {
-	var cookies []*http.Cookie
+	var cookies, partitioned []*http.Cookie
 	for _, u := range urls {
 		pu, err := url.Parse(u)
 		if err != nil {
@@ -329,12 +331,22 @@ func (p *syncPage) CookiesFor(ctx context.Context, urls []string) ([]*http.Cooki
 		}
 
 		for _, c := range p.context.sent(pu) {
-			if !slices.ContainsFunc(cookies, func(o *http.Cookie) bool {
-				return o.Domain == c.Domain && o.Path == c.Path && o.Name == c.Name
-			}) {
+			same := func(o *http.Cookie) bool {
+				return o.Domain == c.Domain && o.Path == c.Path && o.Name == c.Name && o.Partitioned == c.Partitioned
+			}
+			switch {
+			case slices.ContainsFunc(cookies, same) || slices.ContainsFunc(partitioned, same):
+			case c.Partitioned:
+				partitioned = append(partitioned, c)
+			default:
 				cookies = append(cookies, c)
 			}
 		}
+	}
+	// like cdp, the unpartitioned ones first
+	cookies = append(cookies, partitioned...)
+	if p.d.repeat {
+		cookies = append(cookies, cookies...)
 	}
 	return cookies, p.call(ctx, "cookies_for "+strings.Join(urls, " "))
 }
@@ -344,7 +356,12 @@ func (p *syncPage) Cookies(ctx context.Context) ([]*http.Cookie, error) {
 	if err != nil {
 		return nil, err
 	}
-	return p.context.sent(pu), p.call(ctx, "cookies")
+
+	cookies := p.context.sent(pu)
+	if p.d.repeat {
+		cookies = append(cookies, cookies...)
+	}
+	return cookies, p.call(ctx, "cookies")
 }
 
 func (p *syncPage) Captured(ctx context.Context) ([]Captured, error) {
@@ -366,7 +383,7 @@ func (p *syncPage) Click(ctx context.Context, sel string) error {
 		if err != nil {
 			return err
 		}
-		p.context.set(pu, c)
+		p.context.set(pu, c, false)
 	case "del":
 		p.context.del(arg)
 	}
@@ -379,15 +396,19 @@ type fakeContext struct {
 	cookies []*http.Cookie
 }
 
-// set sets c for u like Chrome: host only without Domain, Secure over https, the expiry in seconds and
-// at most 400 days away. One with the value "refused" isn't set.
-func (fc *fakeContext) set(u *url.URL, c *http.Cookie) {
+// set sets c for u like Chrome: host only without Domain, a leading dot with it, Secure over https, the
+// expiry in seconds and at most 400 days away. One with the value "refused" isn't set. A partitioned one
+// is another copy than an unpartitioned one, sync replaces both like a driver's SetCookies.
+func (fc *fakeContext) set(u *url.URL, c *http.Cookie, sync bool) {
 	if c.Value == "refused" {
 		return
 	}
 
 	sc := *c
-	sc.Domain = cmp.Or(sc.Domain, fakeHost(u))
+	sc.Domain = fakeHost(u)
+	if c.Domain != "" {
+		sc.Domain = "." + strings.TrimPrefix(c.Domain, ".")
+	}
 	sc.Path = cmp.Or(sc.Path, "/")
 	sc.Secure = sc.Secure || u.Scheme == "https"
 	sc.MaxAge = 0
@@ -403,7 +424,7 @@ func (fc *fakeContext) set(u *url.URL, c *http.Cookie) {
 	defer fc.mu.Unlock()
 
 	fc.cookies = slices.DeleteFunc(fc.cookies, func(o *http.Cookie) bool {
-		return o.Domain == sc.Domain && o.Path == sc.Path && o.Name == sc.Name
+		return o.Domain == sc.Domain && o.Path == sc.Path && o.Name == sc.Name && (sync || o.Partitioned == sc.Partitioned)
 	})
 	if c.MaxAge >= 0 {
 		fc.cookies = append(fc.cookies, &sc)
@@ -427,7 +448,7 @@ func (fc *fakeContext) sent(u *url.URL) []*http.Cookie {
 	fc.mu.Lock()
 	defer fc.mu.Unlock()
 
-	var cookies []*http.Cookie
+	var cookies, partitioned []*http.Cookie
 	for _, c := range fc.cookies {
 		domain := c.Domain == host || (strings.HasPrefix(c.Domain, ".") && (host == c.Domain[1:] || strings.HasSuffix(host, c.Domain)))
 		if !domain || !strings.HasPrefix(path, c.Path) || (c.Secure && u.Scheme != "https") {
@@ -435,9 +456,14 @@ func (fc *fakeContext) sent(u *url.URL) []*http.Cookie {
 		}
 
 		cc := *c
+		if cc.Partitioned {
+			partitioned = append(partitioned, &cc)
+			continue
+		}
 		cookies = append(cookies, &cc)
 	}
-	return cookies
+	// a browser's order isn't the one they were set in
+	return append(partitioned, cookies...)
 }
 
 // fakeHost is u's host in punycode, as Chrome has it
@@ -1455,8 +1481,325 @@ func TestCookieSyncJarDeleted(t *testing.T) {
 	assert.Equal(t, "1", fc.value("own"))
 }
 
+// a page's second copy of a cookie goes to the jar and the context keeps just it
+func TestCookieSyncSecondCopy(t *testing.T) {
+	tests := []struct {
+		name string
+		url  string
+		jar  string
+		page string
+	}{
+		{
+			name: "partitioned next to the jar's",
+			url:  "https://example.com/start",
+			jar:  "sid=1; Path=/",
+			page: "sid=2; Path=/; Secure; SameSite=None; Partitioned",
+		},
+		{
+			name: "unpartitioned next to the jar's partitioned",
+			url:  "https://example.com/start",
+			jar:  "sid=1; Path=/; Secure; SameSite=None; Partitioned",
+			page: "sid=2; Path=/; Secure",
+		},
+		{
+			name: "a domain one from a subdomain",
+			url:  "https://www.example.com/start",
+			jar:  "sid=1; Path=/; Domain=example.com",
+			page: "sid=2; Path=/; Domain=example.com; Secure; SameSite=None; Partitioned",
+		},
+		{
+			name: "partitioned with the jar's value",
+			url:  "https://example.com/start",
+			jar:  "sid=1; Path=/",
+			page: "sid=1; Path=/; Secure; SameSite=None; Partitioned",
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			d, rt := newSyncPool(t, nil, nil)
+
+			plain(t, rt, "a", tt.url, tt.jar)
+
+			page, err := http.ParseSetCookie(tt.page)
+			require.NoError(t, err)
+
+			resp, err := send(t.Context(), rt, Steps().Click("set "+tt.page).Render(newRequest().Url(tt.url).CookieJar("a")))
+			require.NoError(t, err)
+			assert.Equal(t, []string{tt.page}, resp.Header.Values("Set-Cookie"))
+			assert.Equal(t, "sid="+page.Value, plain(t, rt, "a", "https://example.com/"))
+
+			u, err := url.Parse("https://example.com/")
+			require.NoError(t, err)
+
+			fc := d.contexts[d.pages[0].opts.Session]
+			sent := fc.sent(u)
+			require.Len(t, sent, 1)
+			assert.Equal(t, page.Value, sent[0].Value)
+			assert.Equal(t, page.Partitioned, sent[0].Partitioned)
+
+			// agreed on, the next page doesn't set it again
+			resp, err = send(t.Context(), rt, Render(newRequest().Url(tt.url).CookieJar("a")))
+			require.NoError(t, err)
+			assert.Empty(t, resp.Header.Values("Set-Cookie"))
+			assert.Empty(t, d.pages[1].setCookies)
+			assert.Len(t, fc.sent(u), 1)
+		})
+	}
+}
+
+// a page whose second copy can't be set again fails, so the jar doesn't get it
+func TestCookieSyncSecondCopyFails(t *testing.T) {
+	for _, failing := range []string{"set_cookies", "cookies_for"} {
+		t.Run(failing, func(t *testing.T) {
+			d, rt := newSyncPool(t, nil, nil)
+
+			plain(t, rt, "a", "https://example.com/", "sid=1; Path=/")
+			_, err := send(t.Context(), rt, Render(newRequest().Url("https://example.com/start").CookieJar("a")))
+			require.NoError(t, err)
+
+			d.hook = func(ctx context.Context, call string) error {
+				if strings.HasPrefix(call, failing) {
+					return errors.New("page closed")
+				}
+				return nil
+			}
+			_, err = send(t.Context(), rt, Steps().Click("set sid=2; Path=/; Secure; SameSite=None; Partitioned").Render(newRequest().Url("https://example.com/start").CookieJar("a")))
+			require.Error(t, err)
+			d.hook = nil
+
+			assert.Equal(t, "sid=1", plain(t, rt, "a", "https://example.com/"))
+		})
+	}
+}
+
+// a second copy the context can't drop isn't agreed on, so the jar keeps the page's whichever copy a
+// browser gives first
+func TestCookieSyncSecondCopyKept(t *testing.T) {
+	tests := []struct {
+		name string
+		jar  string
+		// the page's copy, one the context can't set
+		page *http.Cookie
+		next string
+	}{
+		{
+			name: "looked up",
+			jar:  "sid=1; Path=/a; Secure",
+			page: &http.Cookie{
+				Name:        "sid",
+				Value:       "refused",
+				Domain:      "example.com",
+				Path:        "/a",
+				Secure:      true,
+				Partitioned: true,
+			},
+			next: "https://example.com/b",
+		},
+		{
+			name: "pushed",
+			jar:  "sid=1; Path=/a; Secure; SameSite=None; Partitioned",
+			page: &http.Cookie{
+				Name:   "sid",
+				Value:  "refused",
+				Domain: "example.com",
+				Path:   "/a",
+				Secure: true,
+			},
+			next: "https://example.com/a/start",
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			d, rt := newSyncPool(t, nil, nil)
+
+			plain(t, rt, "a", "https://example.com/a/", tt.jar)
+
+			_, err := send(t.Context(), rt, Render(newRequest().Url("https://example.com/a/start").CookieJar("a")))
+			require.NoError(t, err)
+
+			fc := d.contexts[d.pages[0].opts.Session]
+			fc.mu.Lock()
+			fc.cookies = append(fc.cookies, tt.page)
+			fc.mu.Unlock()
+
+			for _, u := range []string{"https://example.com/a/start", tt.next} {
+				_, err = send(t.Context(), rt, Render(newRequest().Url(u).CookieJar("a")))
+				require.NoError(t, err)
+				assert.Equal(t, "sid=refused", plain(t, rt, "a", "https://example.com/a/"))
+			}
+		})
+	}
+}
+
+func TestCookieSyncSecondCopyKeptNoJar(t *testing.T) {
+	// without a jar of ours, the response gives the page's to the one around
+	d := &fakeDriver{sync: true}
+	p := New(d, nil)
+	t.Cleanup(func() {
+		p.Close()
+	})
+
+	_, err := send(t.Context(), p, Steps().Click("set sid=1; Path=/a; Secure").Render(newRequest().Url("https://example.com/a/start").CookieJar("a")))
+	require.NoError(t, err)
+
+	fc := d.contexts[d.pages[0].opts.Session]
+	fc.mu.Lock()
+	fc.cookies = append(fc.cookies, &http.Cookie{
+		Name:        "sid",
+		Value:       "refused",
+		Domain:      "example.com",
+		Path:        "/a",
+		Secure:      true,
+		Partitioned: true,
+	})
+	fc.mu.Unlock()
+
+	for _, u := range []string{"https://example.com/a/start", "https://example.com/b"} {
+		resp, err := send(t.Context(), p, Render(newRequest().Url(u).CookieJar("a")))
+		require.NoError(t, err)
+		assert.Equal(t, []string{"sid=refused; Path=/a; Secure; Partitioned"}, resp.Header.Values("Set-Cookie"))
+	}
+}
+
+// a cookie the lookup of another path gives again isn't a second copy
+func TestCookieSyncLookedUpAgain(t *testing.T) {
+	d, rt := newSyncPool(t, nil, nil)
+
+	plain(t, rt, "a", "https://example.com/b/", "sid=1; Path=/", "pref=1; Path=/b")
+	_, err := send(t.Context(), rt, Render(newRequest().Url("https://example.com/b/x").CookieJar("a")))
+	require.NoError(t, err)
+
+	resp, err := send(t.Context(), rt, Steps().Click("set sid=2; Path=/").Render(newRequest().Url("https://example.com/a").CookieJar("a")))
+	require.NoError(t, err)
+	assert.Contains(t, d.pages[1].calls, "cookies_for https://example.com/b")
+	assert.Len(t, resp.Header.Values("Set-Cookie"), 1)
+	assert.Empty(t, d.pages[1].setCookies)
+	assert.Equal(t, "sid=2", plain(t, rt, "a", "https://example.com/a"))
+}
+
+// a driver that lists a cookie twice doesn't make it two copies
+func TestCookieSyncListedTwice(t *testing.T) {
+	d, rt := newSyncPool(t, nil, nil)
+	d.repeat = true
+
+	plain(t, rt, "a", "https://example.com/", "sid=1; Path=/")
+	resp, err := send(t.Context(), rt, Render(newRequest().Url("https://example.com/").CookieJar("a")))
+	require.NoError(t, err)
+	assert.Empty(t, resp.Header.Values("Set-Cookie"))
+
+	// agreed on, the next page doesn't set it again
+	_, err = send(t.Context(), rt, Render(newRequest().Url("https://example.com/").CookieJar("a")))
+	require.NoError(t, err)
+	assert.Empty(t, d.pages[1].setCookies)
+
+	resp, err = send(t.Context(), rt, Steps().Click("set sid=2; Path=/").Render(newRequest().Url("https://example.com/").CookieJar("a")))
+	require.NoError(t, err)
+	assert.Len(t, resp.Header.Values("Set-Cookie"), 1)
+	assert.Empty(t, d.pages[2].setCookies)
+	assert.Equal(t, "sid=2", plain(t, rt, "a", "https://example.com/"))
+}
+
+// a cookie the page changes again while the pool reads them isn't another copy, its newer value stays
+func TestCookieSyncChangedWhileRead(t *testing.T) {
+	d, rt := newSyncPool(t, nil, nil)
+
+	plain(t, rt, "a", "https://example.com/b/", "sid=1; Path=/", "pref=1; Path=/b")
+	_, err := send(t.Context(), rt, Render(newRequest().Url("https://example.com/b/x").CookieJar("a")))
+	require.NoError(t, err)
+
+	fc := d.contexts[d.pages[0].opts.Session]
+	u, err := url.Parse("https://example.com/a")
+	require.NoError(t, err)
+
+	// the page sets sid=3 right after its cookies are read
+	var once sync.Once
+	d.hook = func(ctx context.Context, call string) error {
+		if call == "cookies" {
+			once.Do(func() {
+				fc.set(u, &http.Cookie{
+					Name:  "sid",
+					Value: "3",
+					Path:  "/",
+				}, false)
+			})
+		}
+		return nil
+	}
+	_, err = send(t.Context(), rt, Steps().Click("set sid=2; Path=/").Render(newRequest().Url("https://example.com/a").CookieJar("a")))
+	require.NoError(t, err)
+	d.hook = nil
+
+	assert.Contains(t, d.pages[1].calls, "cookies_for https://example.com/b")
+	assert.Empty(t, d.pages[1].setCookies)
+	assert.Equal(t, "3", fc.value("sid"))
+}
+
+// a second copy only the lookup gives, a Secure one an http page doesn't get, counts too
+func TestCookieSyncSecondCopyLookedUp(t *testing.T) {
+	d, rt := newSyncPool(t, nil, nil)
+
+	plain(t, rt, "a", "http://example.com/b/", "sid=1; Path=/", "pref=1; Path=/b")
+	_, err := send(t.Context(), rt, Render(newRequest().Url("http://example.com/b/x").CookieJar("a")))
+	require.NoError(t, err)
+
+	fc := d.contexts[d.pages[0].opts.Session]
+	fc.mu.Lock()
+	fc.cookies = append(fc.cookies, &http.Cookie{
+		Name:        "sid",
+		Value:       "2",
+		Domain:      "example.com",
+		Path:        "/",
+		Secure:      true,
+		Partitioned: true,
+	})
+	fc.mu.Unlock()
+
+	resp, err := send(t.Context(), rt, Render(newRequest().Url("http://example.com/a").CookieJar("a")))
+	require.NoError(t, err)
+	assert.Equal(t, []string{"sid=2; Path=/; Secure; Partitioned"}, resp.Header.Values("Set-Cookie"))
+	assert.Equal(t, "sid=2", plain(t, rt, "a", "https://example.com/"))
+
+	u, err := url.Parse("https://example.com/")
+	require.NoError(t, err)
+
+	sent := fc.sent(u)
+	require.Len(t, sent, 1)
+	assert.Equal(t, "2", sent[0].Value)
+}
+
+// another host's copies stay as they are, a page here can't set them
+func TestCookieSyncSecondCopyOtherHost(t *testing.T) {
+	d, rt := newSyncPool(t, nil, nil)
+
+	plain(t, rt, "a", "https://shop.example.com/", "sid=1; Domain=shop.example.com; Path=/")
+	_, err := send(t.Context(), rt, Render(newRequest().Url("https://shop.example.com/").CookieJar("a")))
+	require.NoError(t, err)
+
+	fc := d.contexts[d.pages[0].opts.Session]
+	fc.mu.Lock()
+	fc.cookies = append(fc.cookies, &http.Cookie{
+		Name:        "sid",
+		Value:       "2",
+		Domain:      ".shop.example.com",
+		Path:        "/",
+		Secure:      true,
+		Partitioned: true,
+	})
+	fc.mu.Unlock()
+
+	resp, err := send(t.Context(), rt, Render(newRequest().Url("https://www.example.com/").CookieJar("a")))
+	require.NoError(t, err)
+	assert.Contains(t, d.pages[1].calls, "cookies_for https://shop.example.com/")
+	assert.Empty(t, resp.Header.Values("Set-Cookie"))
+	assert.Empty(t, d.pages[1].setCookies)
+
+	u, err := url.Parse("https://shop.example.com/")
+	require.NoError(t, err)
+	assert.Len(t, fc.sent(u), 2)
+}
+
 func TestCookieSyncRefused(t *testing.T) {
-	_, rt := newSyncPool(t, nil, nil)
+	d, rt := newSyncPool(t, nil, nil)
 
 	plain(t, rt, "a", "http://example.com/", "sid=1; Path=/")
 	_, err := send(t.Context(), rt, Render(newRequest().CookieJar("a")))
@@ -1468,6 +1811,11 @@ func TestCookieSyncRefused(t *testing.T) {
 	require.NoError(t, err)
 	assert.Empty(t, resp.Header.Values("Set-Cookie"))
 	assert.Equal(t, "sid=refused", plain(t, rt, "a", "http://example.com/"))
+
+	// not agreed on, the next page sets it again
+	_, err = send(t.Context(), rt, Render(newRequest().CookieJar("a")))
+	require.NoError(t, err)
+	assert.Len(t, d.pages[2].setCookies, 1)
 }
 
 func TestCookieSyncIDN(t *testing.T) {

@@ -42,10 +42,11 @@ type synced struct {
 	inJar bool
 }
 
-// stamp is what a change of a cookie shows in
+// stamp is what a change of a cookie shows in, a page that makes it partitioned or not changes it too
 type stamp struct {
-	value   string
-	expires time.Time
+	value       string
+	expires     time.Time
+	partitioned bool
 }
 
 func newCookieSync() *cookieSync {
@@ -71,13 +72,14 @@ func (s *cookieSync) unlock() {
 
 func stampOf(c *http.Cookie) stamp {
 	return stamp{
-		value:   c.Value,
-		expires: c.Expires,
+		value:       c.Value,
+		expires:     c.Expires,
+		partitioned: c.Partitioned,
 	}
 }
 
 func (s stamp) equal(o stamp) bool {
-	return s.value == o.value && s.expires.Equal(o.expires)
+	return s.value == o.value && s.expires.Equal(o.expires) && s.partitioned == o.partitioned
 }
 
 // push sets the cookies req carries that the context doesn't have, deletes the ones the jar dropped,
@@ -184,14 +186,14 @@ func (s *cookieSync) push(ctx context.Context, cs CookieSyncer, req *http.Reques
 	// value isn't the page's.
 	for _, c := range set {
 		k := keyOf(host, c)
-		i := index(k)
-		if i < 0 || got[i].Value != c.Value {
+		bc := took(got, host, c)
+		if bc == nil {
 			continue
 		}
 
 		s.cookies[k] = synced{
 			jar:     stampOf(c),
-			browser: stampOf(got[i]),
+			browser: stampOf(bc),
 			inJar:   jar != nil && !slices.Contains(own, c),
 		}
 	}
@@ -242,13 +244,47 @@ func (s *cookieSync) pull(ctx context.Context, pd PageDriver, cs CookieSyncer, r
 		return nil, err
 	}
 
+	// a page of req's URL can set it
+	settable := func(k cookieKey) bool {
+		d, dotted := strings.CutPrefix(k.domain, ".")
+		return host == d || dotted && strings.HasSuffix(host, k.domain)
+	}
+
 	var current []*http.Cookie
-	seen := make(map[cookieKey]bool)
+	seen := make(map[cookieKey]int)
+	// a page can make a second copy of a cookie, e.g. a partitioned one next to the jar's
+	twice := make(map[cookieKey]bool)
 	add := func(cookies []*http.Cookie) {
+		listed := len(current)
 		for _, c := range cookies {
-			if k := keyOf(host, c); !seen[k] {
-				seen[k] = true
+			k := keyOf(host, c)
+			i, ok := seen[k]
+			if !ok {
+				seen[k] = len(current)
 				current = append(current, c)
+				continue
+			}
+
+			// a lookup gives again some the page has, one partitioned where the page's isn't, or the
+			// other way, is another copy
+			if i < listed && current[i].Partitioned == c.Partitioned {
+				continue
+			}
+
+			// the same one listed twice isn't another copy either
+			if stampOf(current[i]).equal(stampOf(c)) {
+				continue
+			}
+
+			// copies of one req's page can't set stay, the first listed counts
+			if !settable(k) {
+				continue
+			}
+
+			// the copy the page changed counts, the first listed if it changed more
+			twice[k] = true
+			if old, ok := s.cookies[k]; ok && old.browser.equal(stampOf(current[i])) {
+				current[i] = c
 			}
 		}
 	}
@@ -258,7 +294,7 @@ func (s *cookieSync) pull(ctx context.Context, pd PageDriver, cs CookieSyncer, r
 	var missing []cookieKey
 	var urls []string
 	for k := range s.cookies {
-		if seen[k] {
+		if _, ok := seen[k]; ok {
 			continue
 		}
 
@@ -300,7 +336,8 @@ func (s *cookieSync) pull(ctx context.Context, pd PageDriver, cs CookieSyncer, r
 	}
 
 	deleted := slices.DeleteFunc(missing, func(k cookieKey) bool {
-		return seen[k] || elsewhere(k)
+		_, ok := seen[k]
+		return ok || elsewhere(k)
 	})
 	sortKeys(deleted)
 
@@ -319,17 +356,38 @@ func (s *cookieSync) pull(ctx context.Context, pd PageDriver, cs CookieSyncer, r
 		return cookies, nil
 	}
 
+	// one the context has more copies of is set again, so it keeps the one the page changed and a page
+	// sends one. It's agreed on once that's its only copy.
+	var again []*http.Cookie
+	for i, ch := range changes {
+		if ch.browser != nil && twice[ch.key] {
+			again = append(again, cookies[i])
+		}
+	}
+
+	kept, err := keepOne(ctx, cs, req, host, again)
+	if err != nil {
+		return nil, err
+	}
+
+	for i, ch := range changes {
+		if bc, ok := kept[ch.key]; ok {
+			changes[i].browser = bc
+			delete(twice, ch.key)
+		}
+	}
+
 	jar, _ := core.ExtractCtxValue(req.Context(), "GOSCookieJar").(http.CookieJar)
 	if jar == nil {
 		// the response gives them to the jar
 		for _, ch := range changes {
-			if ch.browser == nil {
+			switch {
+			case ch.browser == nil:
 				delete(s.cookies, ch.key)
-				continue
-			}
-
-			s.cookies[ch.key] = synced{
-				browser: stampOf(ch.browser),
+			case !twice[ch.key]:
+				s.cookies[ch.key] = synced{
+					browser: stampOf(ch.browser),
+				}
 			}
 		}
 		return cookies, nil
@@ -358,7 +416,7 @@ func (s *cookieSync) pull(ctx context.Context, pd PageDriver, cs CookieSyncer, r
 		switch {
 		case ch.browser == nil && jc == nil:
 			delete(s.cookies, ch.key)
-		case ch.browser != nil && jc != nil && forJar[i] != nil && stampOf(jc).equal(stampOf(forJar[i])):
+		case ch.browser != nil && jc != nil && forJar[i] != nil && stampOf(jc).equal(stampOf(forJar[i])) && !twice[ch.key]:
 			s.cookies[ch.key] = synced{
 				jar:     stampOf(jc),
 				browser: stampOf(ch.browser),
@@ -367,6 +425,61 @@ func (s *cookieSync) pull(ctx context.Context, pd PageDriver, cs CookieSyncer, r
 		}
 	}
 	return cookies, nil
+}
+
+// keepOne sets cookies from req's page, so the context drops its other copies of them, and returns the
+// ones it then has just once, as it has them. Like push, it wins over a page that changes one in between.
+func keepOne(ctx context.Context, cs CookieSyncer, req *http.Request, host string, cookies []*http.Cookie) (map[cookieKey]*http.Cookie, error) {
+	if len(cookies) == 0 {
+		return nil, nil
+	}
+
+	if err := cs.SetCookies(ctx, req.URL.String(), cookies); err != nil {
+		return nil, err
+	}
+
+	var urls []string
+	for _, c := range cookies {
+		if u := keyOf(host, c).url(); !slices.Contains(urls, u) {
+			urls = append(urls, u)
+		}
+	}
+
+	got, err := cs.CookiesFor(ctx, urls)
+	if err != nil {
+		return nil, err
+	}
+
+	kept := make(map[cookieKey]*http.Cookie)
+	for _, c := range cookies {
+		if bc := took(got, host, c); bc != nil {
+			kept[keyOf(host, c)] = bc
+		}
+	}
+	return kept, nil
+}
+
+// took is got's copy of c when the browser took c and has no other copy of it, else nil
+func took(got []*http.Cookie, host string, c *http.Cookie) *http.Cookie {
+	k := keyOf(host, c)
+
+	var one *http.Cookie
+	for _, g := range got {
+		if keyOf(host, g) != k {
+			continue
+		}
+
+		// another copy, not the same one listed twice
+		if one != nil && !stampOf(one).equal(stampOf(g)) {
+			return nil
+		}
+		one = g
+	}
+
+	if one == nil || one.Value != c.Value {
+		return nil
+	}
+	return one
 }
 
 // change is a cookie the context changed, browser is nil for a deleted one
