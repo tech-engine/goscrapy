@@ -2,10 +2,10 @@ module with_tui_stats
 
 go 1.26.0
 
-require github.com/tech-engine/goscrapy v1.8.0
+require github.com/tech-engine/goscrapy v1.10.1
 
 require (
-	charm.land/bubbletea/v2 v2.3.0 // indirect
+	charm.land/bubbletea/v2 v2.4.1 // indirect
 	charm.land/lipgloss/v2 v2.1.1 // indirect
 	github.com/andybalholm/cascadia v1.3.5 // indirect
 	github.com/antchfx/htmlquery v1.4.0 // indirect
@@ -26,7 +26,7 @@ require (
 	github.com/muesli/cancelreader v0.2.2 // indirect
 	github.com/rivo/uniseg v0.4.7 // indirect
 	github.com/xo/terminfo v1.0.0 // indirect
-	golang.org/x/crypto v0.61.0 // indirect
+	golang.org/x/crypto v0.62.0 // indirect
 	golang.org/x/net v0.65.0 // indirect
 	golang.org/x/sync v0.25.0 // indirect
 	golang.org/x/sys v0.51.0 // indirect
