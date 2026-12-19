@@ -146,10 +146,26 @@ func TestJarCookies(t *testing.T) {
 			w.Header().Add("Set-Cookie", "big="+big+"; Path=/")
 			w.Header().Add("Set-Cookie", `q="v"; Path=/`)
 			w.Header().Add("Set-Cookie", "none=1; Domain=app.localhost; Path=/; HttpOnly; SameSite=None")
+		case "/plogin":
+			w.Header().Add("Set-Cookie", "pid=p1; Path=/; Max-Age=3600; Secure; SameSite=None; Partitioned")
+		case "/protate":
+			w.Header().Add("Set-Cookie", "pid=p2; Path=/; Max-Age=3600; Secure; SameSite=None; Partitioned")
+		case "/punpart":
+			w.Header().Add("Set-Cookie", "pid=u1; Path=/; Max-Age=3600; Secure; SameSite=None")
+		case "/plogout":
+			w.Header().Add("Set-Cookie", "pid=; Path=/; Max-Age=0; Secure; SameSite=None; Partitioned")
+		case "/frame":
+			w.Header().Add("Set-Cookie", "emb=1; Domain=app.localhost; Path=/; Secure; SameSite=None; Partitioned")
+		}
+
+		// on other.localhost a page embeds app.localhost
+		var frame string
+		if host, port, _ := net.SplitHostPort(r.Host); host == "other.localhost" {
+			frame = `<iframe src="http://app.localhost:` + port + `/frame"></iframe>`
 		}
 
 		w.Header().Set("Content-Type", "text/html; charset=utf-8")
-		fmt.Fprintf(w, `<p id="cookie">%s</p><p id="js"></p><script>document.getElementById("js").textContent = document.cookie</script>`, html.EscapeString(r.Header.Get("Cookie")))
+		fmt.Fprintf(w, `<p id="cookie">%s</p><p id="js"></p><script>document.getElementById("js").textContent = document.cookie</script>%s`, html.EscapeString(r.Header.Get("Cookie")), frame)
 	}))
 	defer srv.Close()
 
@@ -286,6 +302,55 @@ func TestJarCookies(t *testing.T) {
 	got(false, base+"/logout")
 	_, cookies, _ = got(true, base+"/page")
 	assert.Equal(t, []string{"none=1", `q="v"`}, cookies)
+
+	// a partitioned cookie goes to the jar with the attribute
+	resp, _, _ = got(true, base+"/plogin")
+	require.Len(t, resp.Cookies(), 1)
+	assert.True(t, resp.Cookies()[0].Partitioned)
+
+	_, cookies, _ = got(false, base+"/page")
+	assert.Equal(t, []string{"big=" + big, "none=1", "pid=p1", `q="v"`}, cookies)
+
+	// a plain rotation replaces the site's partitioned one, the page doesn't get two
+	got(false, base+"/protate")
+	_, cookies, _ = got(true, base+"/page")
+	assert.Equal(t, []string{"none=1", "pid=p2", `q="v"`}, cookies)
+
+	// a page that ends on another site doesn't delete it, and what app.localhost's frame keeps there
+	// isn't app.localhost's own
+	resp, _, _ = got(true, base+"/page", browser.Steps().Run(navigateOther))
+	assert.Empty(t, resp.Cookies())
+
+	_, cookies, _ = got(false, base+"/page")
+	assert.Equal(t, []string{"big=" + big, "none=1", "pid=p2", `q="v"`}, cookies)
+
+	// the page's logout reaches the jar
+	got(true, base+"/plogout")
+	_, cookies, _ = got(false, base+"/page")
+	assert.Equal(t, []string{"big=" + big, "none=1", `q="v"`}, cookies)
+
+	// a plain login goes in the site's partition, so the page's own rotation replaces it
+	got(false, base+"/plogin")
+	got(true, base+"/protate")
+	_, cookies, _ = got(true, base+"/page")
+	assert.Equal(t, []string{"none=1", "pid=p2", `q="v"`}, cookies)
+
+	// the jar's unpartitioned one replaces it
+	got(false, base+"/punpart")
+	_, cookies, _ = got(true, base+"/page")
+	assert.Equal(t, []string{"none=1", "pid=u1", `q="v"`}, cookies)
+
+	// the page's partitioned login next to it goes to the jar, then the page gets one
+	resp, _, _ = got(true, base+"/plogin")
+	require.Len(t, resp.Cookies(), 1)
+	assert.Equal(t, "p1", resp.Cookies()[0].Value)
+
+	_, cookies, _ = got(true, base+"/page")
+	assert.Equal(t, []string{"none=1", "pid=p1", `q="v"`}, cookies)
+
+	got(false, base+"/plogout")
+	_, cookies, _ = got(true, base+"/page")
+	assert.Equal(t, []string{"none=1", `q="v"`}, cookies)
 }
 
 // navigateOther goes to the page's url on other.localhost
@@ -352,18 +417,27 @@ func TestCookieParams(t *testing.T) {
 			Value: "1",
 			Path:  "/",
 		},
+		{
+			Name:        "chips",
+			Value:       "1",
+			Path:        "/",
+			Secure:      true,
+			SameSite:    http.SameSiteNoneMode,
+			Partitioned: true,
+		},
 	}
 	// the request's own sid, then the jar's as AddCookie writes them, pref without the backslash,
 	// and gone taken out by a middleware
 	header := http.Header{
-		"Cookie": {`sid=manual; a=1; none=1; secure=1; sid=v1; pref=ab; dup=1; dup=1`},
+		"Cookie": {`sid=manual; a=1; none=1; secure=1; sid=v1; pref=ab; dup=1; dup=1; chips=1`},
 	}
 
 	params, err := cookieParams(u, jar, header)
 	require.NoError(t, err)
 
 	// the jar's copies go with their attributes, without a path on /, SameSite=None without
-	// Secure without SameSite. The others host only, a jar cookie not in the header not at all.
+	// Secure without SameSite, a partitioned one in the site's partition over https. The others
+	// host only, a jar cookie not in the header not at all.
 	want := []*network.CookieParam{
 		{
 			Name:  "sid",
@@ -417,8 +491,428 @@ func TestCookieParams(t *testing.T) {
 			URL:   u,
 			Path:  "/",
 		},
+		{
+			Name:     "chips",
+			Value:    "1",
+			URL:      "https://example.com/x/y",
+			Path:     "/",
+			Secure:   true,
+			SameSite: network.CookieSameSiteNone,
+			PartitionKey: &network.CookiePartitionKey{
+				TopLevelSite: "https://example.com",
+			},
+		},
 	}
 	assert.Equal(t, want, params)
+}
+
+func TestSiteParams(t *testing.T) {
+	chips := &http.Cookie{
+		Name:        "chips",
+		Value:       "1",
+		Path:        "/",
+		Secure:      true,
+		SameSite:    http.SameSiteNoneMode,
+		Partitioned: true,
+	}
+	plain := &http.Cookie{
+		Name:  "chips",
+		Value: "1",
+		Path:  "/",
+	}
+	gone := &http.Cookie{
+		Name:   "chips",
+		Path:   "/",
+		Secure: true,
+		MaxAge: -1,
+	}
+
+	// where each param goes, a deletion with its partition
+	slots := func(u string, c *http.Cookie) []string {
+		pu, err := url.Parse(u)
+		require.NoError(t, err)
+
+		var out []string
+		for _, p := range siteParams(pu, c) {
+			slot := "unpartitioned"
+			if p.PartitionKey != nil {
+				slot = p.PartitionKey.TopLevelSite
+			}
+
+			if p.Expires == 1 {
+				assert.Equal(t, "https://"+pu.Hostname()+"/", p.URL)
+				assert.Empty(t, p.Value)
+				assert.True(t, p.Secure)
+				slot = "delete " + slot
+			}
+			out = append(out, slot)
+		}
+		return out
+	}
+
+	assert.Equal(t, []string{
+		"https://www.example.com",
+		"delete unpartitioned",
+		"delete http://www.example.com",
+	}, slots("https://www.example.com/a", chips))
+
+	// over http a page of the site doesn't get it, an https one does
+	assert.Equal(t, []string{
+		"https://www.example.com",
+		"delete unpartitioned",
+		"delete http://www.example.com",
+	}, slots("http://www.example.com/a", chips))
+
+	pu, err := url.Parse("http://www.example.com/a")
+	require.NoError(t, err)
+	assert.Equal(t, "https://www.example.com/a", siteParams(pu, chips)[0].URL)
+
+	assert.Equal(t, []string{
+		"http://app.localhost",
+		"delete unpartitioned",
+		"delete https://app.localhost",
+	}, slots("http://app.localhost:8080/a", chips))
+
+	assert.Equal(t, []string{
+		"unpartitioned",
+		"delete https://www.example.com",
+		"delete http://www.example.com",
+	}, slots("https://www.example.com/a", plain))
+
+	assert.Equal(t, []string{
+		"delete unpartitioned",
+		"delete https://www.example.com",
+		"delete http://www.example.com",
+	}, slots("https://www.example.com/a", gone))
+}
+
+func TestOwnPartition(t *testing.T) {
+	tests := []struct {
+		name   string
+		domain string
+		// the partition's top level site, empty for an unpartitioned cookie
+		site   string
+		cross  bool
+		opaque bool
+		own    bool
+	}{
+		{
+			name:   "unpartitioned",
+			domain: "example.com",
+			own:    true,
+		},
+		{
+			name:   "its site's",
+			domain: "example.com",
+			site:   "https://example.com",
+			own:    true,
+		},
+		{
+			name:   "a subdomain's",
+			domain: "www.example.com",
+			site:   "https://example.com",
+			own:    true,
+		},
+		{
+			name:   "a domain cookie",
+			domain: ".example.com",
+			site:   "https://example.com",
+			own:    true,
+		},
+		{
+			name:   "an IPv6 host's",
+			domain: "[::1]",
+			site:   "http://[::1]",
+			own:    true,
+		},
+		{
+			name:   "an embed's",
+			domain: "example.com",
+			site:   "https://other.com",
+		},
+		{
+			name:   "a lookalike's",
+			domain: "notexample.com",
+			site:   "https://example.com",
+		},
+		{
+			name:   "under a cross site frame",
+			domain: "example.com",
+			site:   "https://example.com",
+			cross:  true,
+		},
+		{
+			name:   "opaque",
+			domain: "example.com",
+			opaque: true,
+		},
+	}
+	for _, tt := range tests {
+		c := &network.Cookie{
+			Domain:             tt.domain,
+			PartitionKeyOpaque: tt.opaque,
+		}
+		if tt.site != "" {
+			c.PartitionKey = &network.CookiePartitionKey{
+				TopLevelSite:         tt.site,
+				HasCrossSiteAncestor: tt.cross,
+			}
+		}
+		assert.Equal(t, tt.own, ownPartition(c), tt.name)
+	}
+}
+
+func TestSentTo(t *testing.T) {
+	tests := []struct {
+		domain string
+		path   string
+		host   string
+		to     string
+		sent   bool
+	}{
+		{
+			domain: "example.com",
+			path:   "/",
+			host:   "example.com",
+			to:     "/",
+			sent:   true,
+		},
+		{
+			domain: "example.com",
+			path:   "/",
+			host:   "www.example.com",
+			to:     "/",
+		},
+		{
+			domain: ".example.com",
+			path:   "/",
+			host:   "www.example.com",
+			to:     "/",
+			sent:   true,
+		},
+		{
+			domain: ".example.com",
+			path:   "/",
+			host:   "example.com",
+			to:     "/",
+			sent:   true,
+		},
+		{
+			domain: ".example.com",
+			path:   "/",
+			host:   "notexample.com",
+			to:     "/",
+		},
+		{
+			domain: "example.com",
+			path:   "/a",
+			host:   "example.com",
+			to:     "/a/b",
+			sent:   true,
+		},
+		{
+			domain: "example.com",
+			path:   "/a/",
+			host:   "example.com",
+			to:     "/a/b",
+			sent:   true,
+		},
+		{
+			domain: "example.com",
+			path:   "/a",
+			host:   "example.com",
+			to:     "/ab",
+		},
+		{
+			domain: "example.com",
+			path:   "/a",
+			host:   "example.com",
+			to:     "/",
+		},
+	}
+	for _, tt := range tests {
+		c := &network.Cookie{
+			Domain: tt.domain,
+			Path:   tt.path,
+		}
+		assert.Equal(t, tt.sent, sentTo(c, tt.host, tt.to), "%s%s to %s%s", tt.domain, tt.path, tt.host, tt.to)
+	}
+}
+
+// a site's partitioned cookie is found with the page on another site, a copy the browser refuses
+// doesn't take its place and a page of another subdomain deletes it
+func TestPartitionedCookies(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		fmt.Fprint(w, "<p>page</p>")
+	}))
+	defer srv.Close()
+
+	d, err := newLocal(&url.URL{Scheme: "cdp", Host: "local"})
+	require.NoError(t, err)
+
+	b, err := d.Open(t.Context())
+	if core.IsPermanent(err) {
+		t.Skipf("no browser: %v", err)
+	}
+	require.NoError(t, err)
+	defer b.Close()
+
+	p, err := b.NewPage(t.Context(), browser.PageOptions{})
+	require.NoError(t, err)
+	defer p.Close()
+
+	cs, ok := p.(browser.CookieSyncer)
+	require.True(t, ok)
+
+	_, port, err := net.SplitHostPort(srv.Listener.Addr().String())
+	require.NoError(t, err)
+
+	set := func(host string, c *http.Cookie) {
+		err := cs.SetCookies(t.Context(), "http://"+host+":"+port+"/", []*http.Cookie{
+			c,
+		})
+		require.NoError(t, err)
+	}
+
+	// each in its site's partition, as a page of the site sets it
+	for _, site := range []string{"app.localhost", "other.localhost"} {
+		set("www."+site, &http.Cookie{
+			Name:        site,
+			Value:       "1",
+			Domain:      "." + site,
+			Path:        "/",
+			Secure:      true,
+			SameSite:    http.SameSiteNoneMode,
+			Partitioned: true,
+		})
+	}
+
+	_, err = p.Navigate(t.Context(), http.MethodGet, "http://other.localhost:"+port+"/", nil, nil)
+	require.NoError(t, err)
+
+	app := func() []*http.Cookie {
+		got, err := cs.CookiesFor(t.Context(), []string{"https://app.localhost/"})
+		require.NoError(t, err)
+		return got
+	}
+
+	got := app()
+	require.Len(t, got, 1)
+	assert.Equal(t, "app.localhost", got[0].Name)
+	assert.True(t, got[0].Partitioned)
+
+	// Chrome keeps the path as it's given, one Go can't parse too
+	esc := &http.Cookie{
+		Name:        "esc",
+		Value:       "1",
+		Domain:      ".app.localhost",
+		Path:        "/a%zz",
+		Secure:      true,
+		SameSite:    http.SameSiteNoneMode,
+		Partitioned: true,
+	}
+	set("www.app.localhost", esc)
+
+	got, err = cs.CookiesFor(t.Context(), []string{"https://app.localhost/a%zz/c"})
+	require.NoError(t, err)
+	require.Len(t, got, 2)
+	assert.ElementsMatch(t, []string{"app.localhost", "esc"}, []string{got[0].Name, got[1].Name})
+
+	esc.MaxAge = -1
+	require.NoError(t, cs.SetCookies(t.Context(), "https://app.localhost/a%zz", []*http.Cookie{
+		esc,
+	}))
+
+	got, err = cs.CookiesFor(t.Context(), []string{"https://app.localhost/a%zz/c"})
+	require.NoError(t, err)
+	require.Len(t, got, 1)
+	assert.Equal(t, "app.localhost", got[0].Name)
+
+	// over 4096 bytes
+	set("app.localhost", &http.Cookie{
+		Name:   "app.localhost",
+		Value:  strings.Repeat("x", 5000),
+		Domain: ".app.localhost",
+		Path:   "/",
+	})
+
+	got = app()
+	require.Len(t, got, 1)
+	assert.Equal(t, "1", got[0].Value)
+
+	set("api.app.localhost", &http.Cookie{
+		Name:   "app.localhost",
+		Domain: ".app.localhost",
+		Path:   "/",
+		MaxAge: -1,
+	})
+	assert.Empty(t, app())
+}
+
+func TestCookieURL(t *testing.T) {
+	tests := []struct {
+		raw  string
+		host string
+		path string
+	}{
+		{
+			raw:  "https://app.localhost/a%zz/c?q=1#f",
+			host: "app.localhost",
+			path: "/a%zz/c",
+		},
+		{
+			raw:  "https://WWW.Example.com:8443",
+			host: "www.example.com",
+			path: "/",
+		},
+		{
+			raw:  "http://[::1]:8080/a%20b#x?y",
+			host: "[::1]",
+			path: "/a%20b",
+		},
+	}
+	for _, tt := range tests {
+		u, path, err := cookieURL(tt.raw)
+		require.NoError(t, err, tt.raw)
+		assert.Equal(t, tt.host, cookieHost(u), tt.raw)
+		assert.Equal(t, tt.path, path, tt.raw)
+	}
+
+	_, _, err := cookieURL("/a")
+	assert.Error(t, err)
+}
+
+func TestLocal(t *testing.T) {
+	for raw, want := range map[string]bool{
+		"http://localhost:8080/":    true,
+		"http://App.LocalHost./":    true,
+		"http://127.0.0.2/":         true,
+		"http://[::1]/":             true,
+		"http://notlocalhost/":      false,
+		"http://localhost.example/": false,
+		"http://10.0.0.1/":          false,
+	} {
+		u, err := url.Parse(raw)
+		require.NoError(t, err)
+		assert.Equal(t, want, local(u), raw)
+	}
+}
+
+func TestCookieHost(t *testing.T) {
+	for raw, want := range map[string]string{
+		"https://WWW.Example.COM:8443/x": "www.example.com",
+		"http://bücher.example/":         "xn--bcher-kva.example",
+		"http://[::1]:8080/":             "[::1]",
+		"http://[2001:DB8:0:0::1]/":      "[2001:db8::1]",
+		"http://127.0.0.1/":              "127.0.0.1",
+		"http://My_Host.example/":        "my_host.example",
+		"http://my_host.bücher.example/": "my_host.xn--bcher-kva.example",
+		"http://faß.example/":            "xn--fa-hia.example",
+	} {
+		u, err := url.Parse(raw)
+		require.NoError(t, err)
+		assert.Equal(t, want, cookieHost(u), raw)
+	}
 }
 
 func TestMissingBrowser(t *testing.T) {

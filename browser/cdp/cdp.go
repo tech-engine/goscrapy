@@ -23,6 +23,7 @@ import (
 	"io/fs"
 	"maps"
 	"net/http"
+	"net/netip"
 	"net/url"
 	"os/exec"
 	"slices"
@@ -38,12 +39,14 @@ import (
 	"github.com/chromedp/cdproto/fetch"
 	"github.com/chromedp/cdproto/network"
 	cdppage "github.com/chromedp/cdproto/page"
+	"github.com/chromedp/cdproto/storage"
 	"github.com/chromedp/cdproto/target"
 	"github.com/chromedp/chromedp"
 	"github.com/chromedp/chromedp/kb"
 	"github.com/chromedp/chromedp/remote"
 	"github.com/tech-engine/goscrapy/browser"
 	"github.com/tech-engine/goscrapy/pkg/core"
+	"golang.org/x/net/idna"
 )
 
 func init() {
@@ -596,7 +599,7 @@ func (p *page) Navigate(ctx context.Context, method, u string, header http.Heade
 	}
 
 	if len(cookies) > 0 {
-		setup = append(setup, setCookies(cookies))
+		setup = append(setup, setCookies(slices.Collect(slices.Chunk(cookies, 1))))
 	}
 
 	extra := network.Headers{}
@@ -767,25 +770,60 @@ func (p *page) Captured(ctx context.Context) ([]browser.Captured, error) {
 }
 
 func (p *page) Cookies(ctx context.Context) ([]*http.Cookie, error) {
-	return p.readCookies(ctx, nil)
-}
-
-func (p *page) SetCookies(ctx context.Context, u string, cookies []*http.Cookie) error {
-	params := make([]*network.CookieParam, 0, len(cookies))
-	for _, c := range cookies {
-		params = append(params, cookieParam(u, c))
+	res, err := run(ctx, p, func(ctx context.Context, t *chromedp.Target) (network.GetCookiesResult, error) {
+		return cdproto.Call(ctx, t, network.GetCookies, network.GetCookiesParams{})
+	})
+	if err != nil {
+		return nil, err
 	}
 
-	_, err := run(ctx, p, setCookies(params))
+	var cookies []*http.Cookie
+	for _, c := range res.Cookies {
+		if ownPartition(c) {
+			cookies = append(cookies, httpCookie(c))
+		}
+	}
+	return cookies, nil
+}
+
+// SetCookies sets each cookie where a page of its site finds it and deletes the site's other copies
+// of it, so a page sends one
+func (p *page) SetCookies(ctx context.Context, u string, cookies []*http.Cookie) error {
+	pu, _, err := cookieURL(u)
+	if err != nil {
+		return core.Permanent(fmt.Errorf("cdp: %w", err))
+	}
+
+	groups := make([][]*network.CookieParam, 0, len(cookies))
+	for _, c := range cookies {
+		groups = append(groups, siteParams(pu, c))
+	}
+
+	_, err = run(ctx, p, setCookies(groups))
 	return err
 }
 
+// CookiesFor returns the context's cookies sent to the urls. Of the partitioned ones Chrome gives those
+// of the page's partition only, so the sites' own are found among all of the context's.
 func (p *page) CookiesFor(ctx context.Context, urls []string) ([]*http.Cookie, error) {
-	return p.readCookies(ctx, urls)
-}
+	type dest struct {
+		host string
+		path string
+	}
 
-// readCookies returns the context's cookies sent to the urls, without them the page's and its frames'
-func (p *page) readCookies(ctx context.Context, urls []string) ([]*http.Cookie, error) {
+	dests := make([]dest, 0, len(urls))
+	for _, raw := range urls {
+		u, path, err := cookieURL(raw)
+		if err != nil {
+			return nil, core.Permanent(fmt.Errorf("cdp: %w", err))
+		}
+
+		dests = append(dests, dest{
+			host: cookieHost(u),
+			path: path,
+		})
+	}
+
 	res, err := run(ctx, p, func(ctx context.Context, t *chromedp.Target) (network.GetCookiesResult, error) {
 		return cdproto.Call(ctx, t, network.GetCookies, network.GetCookiesParams{URLs: urls})
 	})
@@ -793,39 +831,142 @@ func (p *page) readCookies(ctx context.Context, urls []string) ([]*http.Cookie, 
 		return nil, err
 	}
 
-	cookies := make([]*http.Cookie, 0, len(res.Cookies))
+	// all of the page's browser context
+	all, err := run(ctx, p, func(ctx context.Context, _ *chromedp.Target) (storage.GetCookiesResult, error) {
+		c := chromedp.FromContext(ctx)
+		return cdproto.Call(ctx, c.Browser, storage.GetCookies, storage.GetCookiesParams{BrowserContextID: c.BrowserContextID})
+	})
+	if err != nil {
+		return nil, err
+	}
+
+	var cookies []*http.Cookie
 	for _, c := range res.Cookies {
-		hc := &http.Cookie{
-			Name:     c.Name,
-			Value:    c.Value,
-			Domain:   c.Domain,
-			Path:     c.Path,
-			Secure:   c.Secure,
-			HttpOnly: c.HTTPOnly,
+		if c.PartitionKey == nil && !c.PartitionKeyOpaque {
+			cookies = append(cookies, httpCookie(c))
 		}
+	}
 
-		if !c.Session {
-			hc.Expires = time.Unix(int64(c.Expires), 0)
+	for _, c := range all.Cookies {
+		sent := slices.ContainsFunc(dests, func(d dest) bool {
+			return sentTo(c, d.host, d.path)
+		})
+		if c.PartitionKey != nil && ownPartition(c) && sent {
+			cookies = append(cookies, httpCookie(c))
 		}
-
-		switch c.SameSite {
-		case network.CookieSameSiteStrict:
-			hc.SameSite = http.SameSiteStrictMode
-		case network.CookieSameSiteLax:
-			hc.SameSite = http.SameSiteLaxMode
-		case network.CookieSameSiteNone:
-			hc.SameSite = http.SameSiteNoneMode
-		}
-
-		// Chrome keeps a quoted value with its quotes
-		if v := c.Value; len(v) > 1 && v[0] == '"' && v[len(v)-1] == '"' {
-			hc.Value = v[1 : len(v)-1]
-			hc.Quoted = true
-		}
-		cookies = append(cookies, hc)
 	}
 	return cookies, nil
 }
+
+// httpCookie is c as net/http has it
+func httpCookie(c *network.Cookie) *http.Cookie {
+	hc := &http.Cookie{
+		Name:        c.Name,
+		Value:       c.Value,
+		Domain:      c.Domain,
+		Path:        c.Path,
+		Secure:      c.Secure,
+		HttpOnly:    c.HTTPOnly,
+		Partitioned: c.PartitionKey != nil,
+	}
+
+	if !c.Session {
+		hc.Expires = time.Unix(int64(c.Expires), 0)
+	}
+
+	switch c.SameSite {
+	case network.CookieSameSiteStrict:
+		hc.SameSite = http.SameSiteStrictMode
+	case network.CookieSameSiteLax:
+		hc.SameSite = http.SameSiteLaxMode
+	case network.CookieSameSiteNone:
+		hc.SameSite = http.SameSiteNoneMode
+	}
+
+	// Chrome keeps a quoted value with its quotes
+	if v := c.Value; len(v) > 1 && v[0] == '"' && v[len(v)-1] == '"' {
+		hc.Value = v[1 : len(v)-1]
+		hc.Quoted = true
+	}
+	return hc
+}
+
+// ownPartition reports whether c is its site's own, unpartitioned or in its site's partition. One in
+// another site's partition is an embed's there, a page of the cookie's site doesn't send it.
+func ownPartition(c *network.Cookie) bool {
+	switch {
+	case c.PartitionKeyOpaque:
+		return false
+	case c.PartitionKey == nil:
+		return true
+	case c.PartitionKey.HasCrossSiteAncestor:
+		return false
+	}
+
+	top, err := url.Parse(c.PartitionKey.TopLevelSite)
+	if err != nil {
+		return false
+	}
+
+	site := cookieHost(top)
+	domain := strings.TrimPrefix(c.Domain, ".")
+	return domain == site || strings.HasSuffix(domain, "."+site)
+}
+
+// sentTo reports whether c goes with a request to host and path, by its domain and path
+func sentTo(c *network.Cookie, host, path string) bool {
+	if domain, ok := strings.CutPrefix(c.Domain, "."); ok {
+		if host != domain && !strings.HasSuffix(host, c.Domain) {
+			return false
+		}
+	} else if host != c.Domain {
+		return false
+	}
+
+	if path == c.Path {
+		return true
+	}
+	return strings.HasPrefix(path, c.Path) && (strings.HasSuffix(c.Path, "/") || path[len(c.Path)] == '/')
+}
+
+// cookieURL is raw's scheme and host, and its path as it's given, Chrome matches a cookie's path
+// against it as it is. Go refuses some paths Chrome takes, e.g. with a bad escape.
+func cookieURL(raw string) (*url.URL, string, error) {
+	rest, _, _ := strings.Cut(raw, "#")
+	rest, _, _ = strings.Cut(rest, "?")
+
+	scheme, rest, ok := strings.Cut(rest, "://")
+	if !ok {
+		return nil, "", fmt.Errorf("%q isn't an absolute url", raw)
+	}
+
+	host, path, _ := strings.Cut(rest, "/")
+	u, err := url.Parse(scheme + "://" + host)
+	if err != nil {
+		return nil, "", err
+	}
+	return u, "/" + path, nil
+}
+
+// cookieHost is u's host as Chrome has it in a cookie's domain, lower case and in punycode, an IP as
+// Chrome writes it, an IPv6 one in brackets
+func cookieHost(u *url.URL) string {
+	host := strings.ToLower(u.Hostname())
+	if ip, err := netip.ParseAddr(host); err == nil {
+		if ip.Is6() {
+			return "[" + ip.String() + "]"
+		}
+		return ip.String()
+	}
+
+	if ascii, err := hostNames.ToASCII(host); err == nil {
+		return ascii
+	}
+	return host
+}
+
+// hostNames maps a host as Chrome does, an underscore allowed
+var hostNames = idna.New(idna.MapForLookup(), idna.Transitional(false), idna.StrictDomainName(false), idna.BidiRule())
 
 // cookieParams are the Cookie header's cookies. The jar's copies go with their attributes, so Chrome
 // updates its own cookie instead of keeping a second one, the others host only on path /. A jar
@@ -834,6 +975,11 @@ func cookieParams(u string, jar []*http.Cookie, header http.Header) ([]*network.
 	raw := header.Values("Cookie")
 	if len(raw) == 0 {
 		return nil, nil
+	}
+
+	pu, err := url.Parse(u)
+	if err != nil {
+		return nil, core.Permanent(fmt.Errorf("cdp: %w", err))
 	}
 
 	cookies, err := http.ParseCookie(strings.Join(raw, "; "))
@@ -857,18 +1003,53 @@ func cookieParams(u string, jar []*http.Cookie, header http.Header) ([]*network.
 			continue
 		}
 
-		params = append(params, cookieParam(u, jar[i]))
+		params = append(params, cookieParam(pu, jar[i]))
 		jar[i] = nil
 	}
 	return params, nil
 }
 
-// cookieParam is c with its attributes
-func cookieParam(u string, c *http.Cookie) *network.CookieParam {
+// siteParams set c, unpartitioned or in its site's partition, and delete the site's other copies of it,
+// so a page sends one. A copy is unpartitioned or in the site's partition over https or http, a deleted
+// cookie's all go.
+func siteParams(u *url.URL, c *http.Cookie) []*network.CookieParam {
+	set := cookieParam(u, c)
+	host := cookieHost(u)
+
+	var params []*network.CookieParam
+	if c.MaxAge >= 0 {
+		params = append(params, set)
+	}
+
+	partitions := []*network.CookiePartitionKey{
+		nil,
+		partition("https", host),
+		partition("http", host),
+	}
+	for _, key := range partitions {
+		if c.MaxAge >= 0 && samePartition(key, set.PartitionKey) {
+			continue
+		}
+
+		// expired whatever the browser's clock. Secure over https, a partitioned or __Host- cookie
+		// isn't deleted without it.
+		gone := *set
+		gone.URL = "https://" + host + "/"
+		gone.Value = ""
+		gone.Secure = true
+		gone.Expires = 1
+		gone.PartitionKey = key
+		params = append(params, &gone)
+	}
+	return params
+}
+
+// cookieParam is c with its attributes at u, a partitioned one in its site's partition
+func cookieParam(u *url.URL, c *http.Cookie) *network.CookieParam {
 	param := &network.CookieParam{
 		Name:     c.Name,
 		Value:    cookieValue(c),
-		URL:      u,
+		URL:      u.String(),
 		Domain:   c.Domain,
 		Path:     cmp.Or(c.Path, "/"),
 		Secure:   c.Secure,
@@ -881,14 +1062,44 @@ func cookieParam(u string, c *http.Cookie) *network.CookieParam {
 		param.SameSite = ""
 	}
 
-	switch {
-	case c.MaxAge < 0:
-		// set expired whatever the browser's clock, Chrome deletes it
-		param.Expires = 1
-	case !c.Expires.IsZero():
+	if !c.Expires.IsZero() {
 		param.Expires = cdproto.TimeSinceEpoch(float64(c.Expires.UnixMicro()) / 1e6)
 	}
+
+	// it's Secure, a page gets it over https or over http on a local host, in that page's partition
+	if c.Partitioned {
+		at := *u
+		if at.Scheme != "http" || !local(u) {
+			at.Scheme = "https"
+		}
+
+		param.URL = at.String()
+		param.PartitionKey = partition(at.Scheme, cookieHost(u))
+	}
 	return param
+}
+
+// local reports whether u's host is this machine's, Chrome sends it Secure cookies over http
+func local(u *url.URL) bool {
+	host := strings.TrimSuffix(strings.ToLower(u.Hostname()), ".")
+	if ip, err := netip.ParseAddr(host); err == nil {
+		return ip.IsLoopback()
+	}
+	return host == "localhost" || strings.HasSuffix(host, ".localhost")
+}
+
+// partition is the partition of host's site over scheme, Chrome works the site out from the host
+func partition(scheme, host string) *network.CookiePartitionKey {
+	return &network.CookiePartitionKey{
+		TopLevelSite: scheme + "://" + host,
+	}
+}
+
+func samePartition(a, b *network.CookiePartitionKey) bool {
+	if a == nil || b == nil {
+		return a == b
+	}
+	return a.TopLevelSite == b.TopLevelSite
 }
 
 var sameSites = map[http.SameSite]network.CookieSameSite{
@@ -905,17 +1116,23 @@ func cookieValue(c *http.Cookie) string {
 	return c.Value
 }
 
-// setCookies sets the cookies. Chrome drops the ones it doesn't allow, but one it can't take at all,
-// e.g. over 4096 bytes, fails them all. Then they're set one by one, without the ones it can't take.
-func setCookies(cookies []*network.CookieParam) chromedp.Action[chromedp.Void] {
+// setCookies sets the groups of cookies. Chrome drops the ones it doesn't allow, but one it can't take
+// at all, e.g. over 4096 bytes, fails the call before any is set. Then each group is set on its own, one
+// with a cookie it can't take isn't.
+func setCookies(groups [][]*network.CookieParam) chromedp.Action[chromedp.Void] {
 	return chromedp.Func(func(ctx context.Context, t *chromedp.Target) error {
+		cookies := slices.Concat(groups...)
+		if len(cookies) == 0 {
+			return nil
+		}
+
 		_, err := cdproto.Call(ctx, t, network.SetCookies, network.SetCookiesParams{Cookies: cookies})
 		if !invalidParams(err) {
 			return err
 		}
 
-		for _, c := range cookies {
-			_, err := cdproto.Call(ctx, t, network.SetCookies, network.SetCookiesParams{Cookies: []*network.CookieParam{c}})
+		for _, g := range groups {
+			_, err := cdproto.Call(ctx, t, network.SetCookies, network.SetCookiesParams{Cookies: g})
 			if err != nil && !invalidParams(err) {
 				return err
 			}
