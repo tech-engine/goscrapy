@@ -6,6 +6,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"time"
 
 	"github.com/tech-engine/goscrapy/pkg/core"
 	"github.com/tech-engine/goscrapy/pkg/middlewaremanager"
@@ -96,6 +97,13 @@ type requestJar struct {
 // Cookies returns the cookies the jar sends to u, with the attributes they were set with
 func (r *requestJar) Cookies(u *url.URL) []*http.Cookie {
 	return r.jar.sent(u)
+}
+
+// Loaded returns the cookies the jar loaded from its store that it sends to u, as it loaded them. A
+// downloader that keeps cookies of its own, like a browser's profile, can tell from them what the jar
+// got in this run.
+func (r *requestJar) Loaded(u *url.URL) []*http.Cookie {
+	return r.jar.loadedFor(u, time.Now())
 }
 
 func (r *requestJar) SetCookies(u *url.URL, cookies []*http.Cookie) {

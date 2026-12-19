@@ -615,6 +615,61 @@ func TestCookieJarSaved(t *testing.T) {
 	assert.Equal(t, j.sent(https), loaded.sent(https), "loaded with the attributes")
 }
 
+func TestCookieJarLoaded(t *testing.T) {
+	u, err := url.Parse("http://www.example.com/")
+	require.NoError(t, err)
+
+	set := func(j *cookieJar, raw string) {
+		c, err := http.ParseSetCookie(raw)
+		require.NoError(t, err)
+
+		j.SetCookies(u, []*http.Cookie{
+			c,
+		})
+	}
+
+	pairs := func(cookies []*http.Cookie) []string {
+		var got []string
+		for _, c := range cookies {
+			got = append(got, c.Name+"="+c.Value)
+		}
+		return got
+	}
+
+	j := newCookieJar()
+	set(j, "sid=1; Expires=Fri, 01 Jan 2100 00:00:00 GMT")
+	set(j, "pref=a")
+	set(j, "far=1; Path=/far")
+	assert.Empty(t, j.loadedFor(u, time.Now()), "none loaded")
+
+	data, ok, err := j.saved(false)
+	require.NoError(t, err)
+	require.True(t, ok)
+
+	loaded := newCookieJar()
+	require.NoError(t, loaded.load(data))
+
+	// changed and dropped in this run, they're still told as they were loaded
+	set(loaded, "sid=2; Expires=Fri, 01 Jan 2100 00:00:00 GMT")
+	set(loaded, "pref=; Max-Age=0")
+	set(loaded, "new=1")
+
+	now := time.Now()
+	assert.Equal(t, []string{"sid=1", "pref=a"}, pairs(loaded.loadedFor(u, now)))
+	assert.Equal(t, []string{"sid=2", "new=1"}, pairs(loaded.sent(u)))
+
+	far, err := url.Parse("http://www.example.com/far")
+	require.NoError(t, err)
+	assert.Equal(t, []string{"sid=1", "pref=a", "far=1"}, pairs(loaded.loadedFor(far, now)))
+
+	other, err := url.Parse("http://other.example.org/")
+	require.NoError(t, err)
+	assert.Empty(t, loaded.loadedFor(other, now))
+
+	// once expired it isn't
+	assert.Equal(t, []string{"pref=a"}, pairs(loaded.loadedFor(u, time.Date(2100, 1, 2, 0, 0, 0, 0, time.UTC))))
+}
+
 func TestCookieJarLoadErrors(t *testing.T) {
 	assert.Error(t, newCookieJar().load([]byte("{")))
 	assert.ErrorContains(t, newCookieJar().load([]byte(`{"v":2,"cookies":[]}`)), "unknown version 2")

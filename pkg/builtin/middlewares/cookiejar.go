@@ -30,6 +30,8 @@ type cookieJar struct {
 	seq     uint64
 	// a kept cookie changed since the last save
 	changed bool
+	// the cookies it loaded from the store, filed like cookies
+	loaded map[string]map[string]*jarCookie
 }
 
 // jarCookie is a cookie the jar took, as it's saved
@@ -232,6 +234,12 @@ func (j *cookieJar) load(data []byte) error {
 	j.mu.Lock()
 	defer j.mu.Unlock()
 
+	// a kept cookie isn't changed, a new one replaces it
+	j.loaded = make(map[string]map[string]*jarCookie, len(j.cookies))
+	for key, filed := range j.cookies {
+		j.loaded[key] = maps.Clone(filed)
+	}
+
 	j.changed = false
 	return nil
 }
@@ -287,6 +295,37 @@ func (j *cookieJar) sent(u *url.URL) []*http.Cookie {
 		kept[i] = nil
 	}
 
+	return cookies
+}
+
+// loadedFor returns the cookies the jar loaded from the store that it sends to u, as it loaded them
+func (j *cookieJar) loadedFor(u *url.URL, now time.Time) []*http.Cookie {
+	u, host, ok := jarURL(u)
+	if !ok {
+		return nil
+	}
+
+	https := u.Scheme == "https"
+	path := cmp.Or(u.Path, "/")
+
+	j.mu.Lock()
+	defer j.mu.Unlock()
+
+	var loaded []*jarCookie
+	for _, c := range j.loaded[jarKey(host)] {
+		if !c.expired(now) && c.sendsTo(https, host, path) {
+			loaded = append(loaded, c)
+		}
+	}
+
+	slices.SortFunc(loaded, func(a, b *jarCookie) int {
+		return cmp.Compare(a.seq, b.seq)
+	})
+
+	cookies := make([]*http.Cookie, 0, len(loaded))
+	for _, c := range loaded {
+		cookies = append(cookies, c.cookie())
+	}
 	return cookies
 }
 
