@@ -6,8 +6,8 @@ require (
 	github.com/chromedp/cdproto v0.162.2
 	github.com/chromedp/chromedp v0.24.8
 	github.com/stretchr/testify v1.12.1
-	github.com/tech-engine/goscrapy v1.9.0
-	github.com/tech-engine/goscrapy/browser v0.9.0
+	github.com/tech-engine/goscrapy v1.10.0
+	github.com/tech-engine/goscrapy/browser v0.10.0
 )
 
 require (
