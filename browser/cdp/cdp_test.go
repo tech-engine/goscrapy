@@ -140,6 +140,8 @@ func TestJarCookies(t *testing.T) {
 			w.Header().Add("Set-Cookie", "sid=v1; Domain=app.localhost; Path=/; Max-Age=3600; HttpOnly; SameSite=Lax")
 		case "/rotate":
 			w.Header().Add("Set-Cookie", "sid=v2; Domain=app.localhost; Path=/; Max-Age=3600; HttpOnly; SameSite=Lax")
+		case "/logout":
+			w.Header().Add("Set-Cookie", "sid=; Domain=app.localhost; Path=/; Max-Age=0")
 		case "/more":
 			w.Header().Add("Set-Cookie", "big="+big+"; Path=/")
 			w.Header().Add("Set-Cookie", `q="v"; Path=/`)
@@ -225,23 +227,21 @@ func TestJarCookies(t *testing.T) {
 		return resp, cookies, html.UnescapeString(string(m[2]))
 	}
 
-	_, cookies, _ := got(true, base+"/login")
+	resp, cookies, _ := got(true, base+"/login")
 	assert.Empty(t, cookies)
 
-	resp, cookies, js := got(true, base+"/page")
-	assert.Equal(t, []string{"sid=v1"}, cookies)
-	assert.Empty(t, js, "scripts read an http only cookie")
-
-	i := slices.IndexFunc(resp.Cookies(), func(c *http.Cookie) bool {
-		return c.Name == "sid"
-	})
-	require.GreaterOrEqual(t, i, 0)
-
-	sid := resp.Cookies()[i]
+	require.Len(t, resp.Cookies(), 1)
+	sid := resp.Cookies()[0]
+	assert.Equal(t, "sid", sid.Name)
 	assert.Equal(t, "app.localhost", sid.Domain)
 	assert.True(t, sid.HttpOnly)
 	assert.Equal(t, http.SameSiteLaxMode, sid.SameSite)
 	assert.WithinDuration(t, time.Now().Add(time.Hour), sid.Expires, time.Minute)
+
+	resp, cookies, js := got(true, base+"/page")
+	assert.Equal(t, []string{"sid=v1"}, cookies)
+	assert.Empty(t, js, "scripts read an http only cookie")
+	assert.Empty(t, resp.Cookies(), "the page changed none")
 
 	_, cookies, _ = got(true, base+"/rotate")
 	assert.Equal(t, []string{"sid=v1"}, cookies)
@@ -265,10 +265,27 @@ func TestJarCookies(t *testing.T) {
 	_, cookies, _ = got(false, base+"/page")
 	assert.Equal(t, []string{"big=" + big, "none=1", `q="v"`, "sid=v2"}, cookies)
 
-	// a step that goes to another host takes none of them there
-	_, cookies, js = got(true, base+"/page", browser.Steps().Run(navigateOther))
+	// a step that goes to another host takes none of them there, and they aren't deleted
+	resp, cookies, js = got(true, base+"/page", browser.Steps().Run(navigateOther))
 	assert.Empty(t, cookies)
 	assert.Empty(t, js)
+	assert.Empty(t, resp.Cookies())
+
+	// a logout in the browser reaches the jar
+	_, cookies, _ = got(true, base+"/logout")
+	assert.Equal(t, []string{"none=1", `q="v"`, "sid=v2"}, cookies)
+
+	_, cookies, _ = got(false, base+"/page")
+	assert.Equal(t, []string{"big=" + big, "none=1", `q="v"`}, cookies)
+
+	// and a plain request's logout reaches the session
+	got(false, base+"/login")
+	_, cookies, _ = got(true, base+"/page")
+	assert.Equal(t, []string{"none=1", `q="v"`, "sid=v1"}, cookies)
+
+	got(false, base+"/logout")
+	_, cookies, _ = got(true, base+"/page")
+	assert.Equal(t, []string{"none=1", `q="v"`}, cookies)
 }
 
 // navigateOther goes to the page's url on other.localhost

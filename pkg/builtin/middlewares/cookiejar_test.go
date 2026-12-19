@@ -377,14 +377,15 @@ func TestCookieJarAttributes(t *testing.T) {
 
 	j.setCookies(u, []*http.Cookie{
 		{
-			Name:     "sid",
-			Value:    "1",
-			Domain:   ".Example.com",
-			Path:     "/",
-			MaxAge:   3600,
-			Secure:   true,
-			HttpOnly: true,
-			SameSite: http.SameSiteLaxMode,
+			Name:        "sid",
+			Value:       "1",
+			Domain:      ".Example.com",
+			Path:        "/",
+			MaxAge:      3600,
+			Secure:      true,
+			HttpOnly:    true,
+			SameSite:    http.SameSiteLaxMode,
+			Partitioned: true,
 		},
 		{
 			Name:  "host",
@@ -399,14 +400,15 @@ func TestCookieJarAttributes(t *testing.T) {
 			Path:  "/a",
 		},
 		{
-			Name:     "sid",
-			Value:    "1",
-			Domain:   "example.com",
-			Path:     "/",
-			Expires:  now.Add(time.Hour),
-			Secure:   true,
-			HttpOnly: true,
-			SameSite: http.SameSiteLaxMode,
+			Name:        "sid",
+			Value:       "1",
+			Domain:      "example.com",
+			Path:        "/",
+			Expires:     now.Add(time.Hour),
+			Secure:      true,
+			HttpOnly:    true,
+			SameSite:    http.SameSiteLaxMode,
+			Partitioned: true,
 		},
 	}, j.sent(u))
 }
@@ -589,6 +591,28 @@ func TestCookieJarSaved(t *testing.T) {
 	assert.JSONEq(t, `{"v":1,"cookies":[
 		{"name":"pref","value":"b","host":"www.example.com","path":"/"}
 	]}`, string(data), "a removed cookie is a change")
+
+	https, err := url.Parse("https://www.example.com/")
+	require.NoError(t, err)
+
+	c, err := http.ParseSetCookie("cf=1; Secure; SameSite=None; Partitioned")
+	require.NoError(t, err)
+
+	j.SetCookies(https, []*http.Cookie{
+		c,
+	})
+
+	data, ok, err = j.saved(false)
+	require.NoError(t, err)
+	require.True(t, ok)
+	assert.JSONEq(t, `{"v":1,"cookies":[
+		{"name":"pref","value":"b","host":"www.example.com","path":"/"},
+		{"name":"cf","value":"1","host":"www.example.com","path":"/","secure":true,"same_site":"None","partitioned":true}
+	]}`, string(data))
+
+	loaded := newCookieJar()
+	require.NoError(t, loaded.load(data))
+	assert.Equal(t, j.sent(https), loaded.sent(https), "loaded with the attributes")
 }
 
 func TestCookieJarLoadErrors(t *testing.T) {
