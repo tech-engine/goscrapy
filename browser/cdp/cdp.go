@@ -767,8 +767,27 @@ func (p *page) Captured(ctx context.Context) ([]browser.Captured, error) {
 }
 
 func (p *page) Cookies(ctx context.Context) ([]*http.Cookie, error) {
+	return p.readCookies(ctx, nil)
+}
+
+func (p *page) SetCookies(ctx context.Context, u string, cookies []*http.Cookie) error {
+	params := make([]*network.CookieParam, 0, len(cookies))
+	for _, c := range cookies {
+		params = append(params, cookieParam(u, c))
+	}
+
+	_, err := run(ctx, p, setCookies(params))
+	return err
+}
+
+func (p *page) CookiesFor(ctx context.Context, urls []string) ([]*http.Cookie, error) {
+	return p.readCookies(ctx, urls)
+}
+
+// readCookies returns the context's cookies sent to the urls, without them the page's and its frames'
+func (p *page) readCookies(ctx context.Context, urls []string) ([]*http.Cookie, error) {
 	res, err := run(ctx, p, func(ctx context.Context, t *chromedp.Target) (network.GetCookiesResult, error) {
-		return cdproto.Call(ctx, t, network.GetCookies, network.GetCookiesParams{})
+		return cdproto.Call(ctx, t, network.GetCookies, network.GetCookiesParams{URLs: urls})
 	})
 	if err != nil {
 		return nil, err
@@ -838,14 +857,14 @@ func cookieParams(u string, jar []*http.Cookie, header http.Header) ([]*network.
 			continue
 		}
 
-		params = append(params, jarParam(u, jar[i]))
+		params = append(params, cookieParam(u, jar[i]))
 		jar[i] = nil
 	}
 	return params, nil
 }
 
-// jarParam is the jar's cookie c with its attributes
-func jarParam(u string, c *http.Cookie) *network.CookieParam {
+// cookieParam is c with its attributes
+func cookieParam(u string, c *http.Cookie) *network.CookieParam {
 	param := &network.CookieParam{
 		Name:     c.Name,
 		Value:    cookieValue(c),
@@ -862,7 +881,11 @@ func jarParam(u string, c *http.Cookie) *network.CookieParam {
 		param.SameSite = ""
 	}
 
-	if !c.Expires.IsZero() {
+	switch {
+	case c.MaxAge < 0:
+		// set expired whatever the browser's clock, Chrome deletes it
+		param.Expires = 1
+	case !c.Expires.IsZero():
 		param.Expires = cdproto.TimeSinceEpoch(float64(c.Expires.UnixMicro()) / 1e6)
 	}
 	return param
@@ -933,4 +956,5 @@ var (
 	_ browser.InitScripter    = (*page)(nil)
 	_ browser.URLBlocker      = (*page)(nil)
 	_ browser.DocumentTracker = (*page)(nil)
+	_ browser.CookieSyncer    = (*page)(nil)
 )
