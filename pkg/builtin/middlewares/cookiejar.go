@@ -99,6 +99,15 @@ func (j *cookieJar) setCookies(u *url.URL, cookies []*http.Cookie, now time.Time
 			abs.MaxAge = 0
 			c = &abs
 		}
+
+		// cookiejar drops a cookie whose Domain is the IP host written another way, e.g. [::1]
+		if c.Domain != "" && isIP(host) {
+			if ip, err := netip.ParseAddr(strings.Trim(c.Domain, "[]")); err == nil && ip.String() == host {
+				own := *c
+				own.Domain = ""
+				c = &own
+			}
+		}
 		set = append(set, c)
 	}
 
@@ -399,7 +408,7 @@ func (c *jarCookie) same(o *jarCookie) bool {
 }
 
 // jarURL returns u with the host the jar keys cookies by, without the port and the trailing dots,
-// lowercase and a non ASCII one in punycode as net/http sends it.
+// lowercase, a non ASCII one in punycode and an IP in one form, as a browser has them.
 func jarURL(u *url.URL) (*url.URL, string, bool) {
 	if u.Scheme != "http" && u.Scheme != "https" {
 		return nil, "", false
@@ -414,9 +423,11 @@ func jarURL(u *url.URL) (*url.URL, string, bool) {
 	}
 
 	host = strings.TrimRight(host, ".")
-	if !isASCII(host) {
-		var err error
-		if host, err = idna.Lookup.ToASCII(host); err != nil {
+	if ip, err := netip.ParseAddr(strings.Trim(host, "[]")); err == nil {
+		// cookiejar keys an IPv6 one without a port apart from the same host with one
+		host = ip.String()
+	} else if !isASCII(host) {
+		if host, err = hostNames.ToASCII(host); err != nil {
 			return nil, "", false
 		}
 	}
@@ -428,6 +439,15 @@ func jarURL(u *url.URL) (*url.URL, string, bool) {
 		Path:   u.Path,
 	}, host, true
 }
+
+// hostNames maps a host as browsers do, an underscore and any hyphens allowed
+var hostNames = idna.New(
+	idna.MapForLookup(),
+	idna.Transitional(false),
+	idna.StrictDomainName(false),
+	idna.CheckHyphens(false),
+	idna.BidiRule(),
+)
 
 func hasPort(host string) bool {
 	colons := strings.Count(host, ":")

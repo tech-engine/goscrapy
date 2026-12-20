@@ -75,10 +75,12 @@ const PIPELINEMANAGER_MAX_PROCESS_ITEM_CONCURRENCY = ""
 
 // Middlewares here
 // Executed in reverse order from bottom to top.
+// To keep the cookie jars between runs, use the PersistentCookieJar below in place of MultiCookieJar.
 var MIDDLEWARES = []middlewaremanager.Middleware{
 	// middlewares.Stats(HttpStats),
 	middlewares.Retry(),
 	middlewares.MultiCookieJar,
+	// middlewares.PersistentCookieJar(middlewares.NewFileCookieStore("cookies")),
 }
 
 // Drops duplicate requests when they're scheduled, nil keeps them.

@@ -8,6 +8,13 @@ GoScrapy follows [semver](https://semver.org). While we are on v0.x, a minor rel
 
 From v1.0.0 onwards, everything exported outside `internal/` stays backward compatible until v2. The `_examples`, log messages and the TUI layout aren't covered by this.
 
+## v1.11.1 (2026-12-20)
+
+- Fixed MultiCookieJar and PersistentCookieJar dropping the cookies of a host with a non ASCII label and an underscore, e.g. `my_host.bücher.example`, or a label like `-a` or `ab--cd`.
+- Fixed them keying an IPv6 host apart when it came without a port or written another way, as net/http's cookiejar does. A browser has it as one host, so a browser's cookies there didn't sync with the jar.
+- New projects' settings have PersistentCookieJar commented out next to MultiCookieJar.
+- Bumped gocsv.
+
 ## v1.11.0 (2026-12-20)
 
 - The request's jar also tells the cookies PersistentCookieJar loaded from its store, as it loaded them, so a downloader with cookies of its own, like a browser's profile, can tell what changed in the run.

@@ -1,10 +1,13 @@
 package middlewares
 
 import (
+	"cmp"
 	"fmt"
 	"math/rand/v2"
+	"net"
 	"net/http"
 	"net/http/cookiejar"
+	"net/netip"
 	"net/url"
 	"testing"
 	"time"
@@ -28,8 +31,13 @@ var (
 		"127.0.0.1",
 		"[::1]",
 		"[::1]:8080",
+		"[0:0:0:0:0:0:0:1]",
+		"[::ffff:127.0.0.1]",
+		"[::ffff:7f00:1]:8080",
 		"bücher.example",
 		"www.bücher.example",
+		"my_host.bücher.example",
+		"ab--cd.bücher.example",
 	}
 	jarPaths = []string{
 		"",
@@ -63,6 +71,19 @@ var (
 		"a",
 	}
 )
+
+// refURL is u for cookiejar, which keys an IPv6 host without a port apart from the same host with one,
+// and each of its forms apart
+func refURL(u *url.URL) *url.URL {
+	ip, err := netip.ParseAddr(u.Hostname())
+	if err != nil || !ip.Is6() {
+		return u
+	}
+
+	ru := *u
+	ru.Host = net.JoinHostPort(ip.String(), cmp.Or(u.Port(), "80"))
+	return &ru
+}
 
 func cookieStrings(cookies []*http.Cookie) []string {
 	var s []string
@@ -116,7 +137,7 @@ func sameAsCookiejar(t *testing.T, j *cookieJar, ref *cookiejar.Jar, step string
 					Path:   path,
 				}
 
-				want := cookieStrings(ref.Cookies(u))
+				want := cookieStrings(ref.Cookies(refURL(u)))
 				require.Equal(t, want, cookieStrings(again.Cookies(u)), "%s: %s, loaded", step, u)
 
 				sent := j.sent(u)
@@ -127,10 +148,10 @@ func sameAsCookiejar(t *testing.T, j *cookieJar, ref *cookiejar.Jar, step string
 					require.NotEmpty(t, c.Path, "%s: %s sent %s without its attributes", step, u, c.Name)
 
 					one, _ := cookiejar.New(nil)
-					one.SetCookies(u, []*http.Cookie{
+					one.SetCookies(refURL(u), []*http.Cookie{
 						c,
 					})
-					require.Equal(t, cookieStrings([]*http.Cookie{c}), cookieStrings(one.Cookies(u)), "%s: %s, %s with its attributes", step, u, c.Name)
+					require.Equal(t, cookieStrings([]*http.Cookie{c}), cookieStrings(one.Cookies(refURL(u))), "%s: %s, %s with its attributes", step, u, c.Name)
 				}
 			}
 		}
@@ -246,8 +267,68 @@ func TestCookieJarMatchesCookiejar(t *testing.T) {
 			s.cookie,
 		}
 		j.SetCookies(u, cookies)
-		ref.SetCookies(u, cookies)
+		ref.SetCookies(refURL(u), cookies)
 		sameAsCookiejar(t, j, ref, fmt.Sprintf("step %d", i))
+	}
+}
+
+func TestCookieJarHostForms(t *testing.T) {
+	// a browser has each set and get as one host, and the domain as the host's
+	for _, tt := range []struct {
+		set    string
+		domain string
+		get    string
+	}{
+		{
+			set: "http://[::1]:8080/",
+			get: "https://[::1]/",
+		},
+		{
+			set: "http://[0:0:0:0:0:0:0:1]/",
+			get: "http://[::1]:8080/",
+		},
+		{
+			set: "http://[::ffff:127.0.0.1]:8080/",
+			get: "https://[::ffff:7f00:1]/",
+		},
+		{
+			set: "http://my_host.bücher.example/",
+			get: "https://my_host.xn--bcher-kva.example/",
+		},
+		{
+			set: "http://ab--cd.bücher.example/",
+			get: "https://AB--CD.BÜCHER.example/",
+		},
+		{
+			set:    "http://[::1]/",
+			domain: "[::1]",
+			get:    "http://[::1]:8080/",
+		},
+		{
+			set:    "http://[::ffff:127.0.0.1]/",
+			domain: "[::ffff:7f00:1]",
+			get:    "https://[::ffff:127.0.0.1]/",
+		},
+	} {
+		su, err := url.Parse(tt.set)
+		require.NoError(t, err)
+		gu, err := url.Parse(tt.get)
+		require.NoError(t, err)
+
+		j := newCookieJar()
+		j.SetCookies(su, []*http.Cookie{
+			{
+				Name:     "sid",
+				Value:    "1",
+				Domain:   tt.domain,
+				HttpOnly: true,
+			},
+		})
+
+		sent := j.sent(gu)
+		require.Len(t, sent, 1, "%s at %s", tt.set, tt.get)
+		assert.True(t, sent[0].HttpOnly, "%s at %s", tt.set, tt.get)
+		assert.Empty(t, sent[0].Domain, "%s at %s", tt.set, tt.get)
 	}
 }
 
@@ -294,7 +375,7 @@ func TestCookieJarMatchesCookiejarRandom(t *testing.T) {
 		}
 
 		j.SetCookies(u, cookies)
-		ref.SetCookies(u, cookies)
+		ref.SetCookies(refURL(u), cookies)
 		sameAsCookiejar(t, j, ref, fmt.Sprintf("step %d, %s", i, u))
 	}
 }

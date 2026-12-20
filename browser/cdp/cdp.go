@@ -24,6 +24,7 @@ package cdp
 import (
 	"cmp"
 	"context"
+	"encoding/binary"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -1050,7 +1051,12 @@ func cookieURL(raw string) (*url.URL, string, error) {
 func cookieHost(u *url.URL) string {
 	host := strings.ToLower(u.Hostname())
 	if ip, err := netip.ParseAddr(host); err == nil {
-		if ip.Is6() {
+		switch {
+		case ip.Is4In6():
+			// Chrome has ::ffff:127.0.0.1 as ::ffff:7f00:1
+			b := ip.As16()
+			return fmt.Sprintf("[::ffff:%x:%x]", binary.BigEndian.Uint16(b[12:]), binary.BigEndian.Uint16(b[14:]))
+		case ip.Is6():
 			return "[" + ip.String() + "]"
 		}
 		return ip.String()
@@ -1062,8 +1068,14 @@ func cookieHost(u *url.URL) string {
 	return host
 }
 
-// hostNames maps a host as Chrome does, an underscore allowed
-var hostNames = idna.New(idna.MapForLookup(), idna.Transitional(false), idna.StrictDomainName(false), idna.BidiRule())
+// hostNames maps a host as Chrome does, an underscore and any hyphens allowed
+var hostNames = idna.New(
+	idna.MapForLookup(),
+	idna.Transitional(false),
+	idna.StrictDomainName(false),
+	idna.CheckHyphens(false),
+	idna.BidiRule(),
+)
 
 // cookieParams are the Cookie header's cookies. The jar's copies go with their attributes, so Chrome
 // updates its own cookie instead of keeping a second one, the others host only on path /. A jar
