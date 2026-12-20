@@ -3,6 +3,7 @@ package browser
 import (
 	"cmp"
 	"context"
+	"encoding/binary"
 	"fmt"
 	"net/http"
 	"net/netip"
@@ -10,6 +11,7 @@ import (
 	"slices"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"github.com/tech-engine/goscrapy/pkg/core"
 	"golang.org/x/net/idna"
@@ -894,19 +896,64 @@ func dotted(cookies []*http.Cookie) []*http.Cookie {
 	return out
 }
 
-// keyHost is u's host as the browser keys cookies, lower case and in punycode
+// keyHost is u's host as the browser has it in a cookie's domain
 func keyHost(u *url.URL) string {
-	host := strings.ToLower(u.Hostname())
-	if ascii, err := idna.Lookup.ToASCII(host); err == nil {
-		return ascii
+	return keyDomain(u.Hostname())
+}
+
+// keyDomain is a cookie's domain as Chrome has it, lower case and in punycode, an IP as Chrome writes
+// it, an IPv6 one in brackets, so a driver's other forms of a host key the same
+func keyDomain(domain string) string {
+	if isASCII(domain) && !strings.Contains(domain, ":") {
+		return strings.ToLower(domain)
+	}
+
+	host, dotted := strings.CutPrefix(strings.ToLower(domain), ".")
+	if ip, err := netip.ParseAddr(strings.Trim(host, "[]")); err == nil {
+		switch {
+		case ip.Is4In6():
+			// Chrome has ::ffff:127.0.0.1 as ::ffff:7f00:1
+			b := ip.As16()
+			return fmt.Sprintf("[::ffff:%x:%x]", binary.BigEndian.Uint16(b[12:]), binary.BigEndian.Uint16(b[14:]))
+		case ip.Is6():
+			return "[" + ip.String() + "]"
+		}
+		return ip.String()
+	}
+
+	if ascii, err := hostNames.ToASCII(host); err == nil {
+		host = ascii
+	}
+
+	if dotted {
+		return "." + host
 	}
 	return host
 }
 
+func isASCII(s string) bool {
+	for i := range len(s) {
+		if s[i] >= utf8.RuneSelf {
+			return false
+		}
+	}
+
+	return true
+}
+
+// hostNames maps a host as Chrome does, an underscore and any hyphens allowed
+var hostNames = idna.New(
+	idna.MapForLookup(),
+	idna.Transitional(false),
+	idna.StrictDomainName(false),
+	idna.CheckHyphens(false),
+	idna.BidiRule(),
+)
+
 // keyOf is c's key, a host only cookie without Domain is host's
 func keyOf(host string, c *http.Cookie) cookieKey {
 	return cookieKey{
-		domain: strings.ToLower(cmp.Or(c.Domain, host)),
+		domain: keyDomain(cmp.Or(c.Domain, host)),
 		path:   cmp.Or(c.Path, "/"),
 		name:   c.Name,
 	}
@@ -914,11 +961,7 @@ func keyOf(host string, c *http.Cookie) cookieKey {
 
 // url is one the cookie is sent to, https gets the secure ones too
 func (k cookieKey) url() string {
-	host := strings.TrimPrefix(k.domain, ".")
-	if ip, err := netip.ParseAddr(host); err == nil && ip.Is6() {
-		host = "[" + host + "]"
-	}
-	return "https://" + host + k.path
+	return "https://" + strings.TrimPrefix(k.domain, ".") + k.path
 }
 
 // deletion is the cookie that deletes k's. It's Secure, a __Host- or __Secure- cookie isn't set without

@@ -490,11 +490,11 @@ func (p *Page) setCookies(keep bool) ([]*http.Cookie, error) {
 		return nil, err
 	}
 
-	host := p.req.URL.Hostname()
+	host := keyHost(p.req.URL)
 	for _, c := range cookies {
 		// a host only cookie of the request's host stays one, the jar takes no Domain for an IP.
 		// The ones of other hosts keep theirs, so the jar drops them.
-		if c.Domain == host {
+		if keyDomain(c.Domain) == host {
 			c.Domain = ""
 		}
 	}
