@@ -120,7 +120,7 @@ func Run(t *testing.T, dsn string) {
 	}
 
 	s := &suite{exec: exec}
-	s.srv = httptest.NewServer(s)
+	s.srv = NewServer(s)
 	t.Cleanup(s.srv.Close)
 
 	t.Run("Script", func(t *testing.T) {
