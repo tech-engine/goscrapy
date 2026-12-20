@@ -21,6 +21,8 @@ type Page struct {
 	doc    *Document
 	// keeps the context's cookies and the jar in step, nil when the driver can't
 	cookies *cookieSync
+	// a shared browser's cookies before the page, a pointer, so Page stays comparable
+	had *copies
 }
 
 // WaitFor waits until sel is visible

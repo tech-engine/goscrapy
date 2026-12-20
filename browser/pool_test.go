@@ -5,6 +5,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -64,6 +65,13 @@ type fakeDriver struct {
 	repeat bool
 	// the sessions' contexts
 	contexts map[string]*fakeContext
+	// backends are shared, sync pages all use profile, kept between opens like a profile's dir
+	shared  bool
+	profile *fakeContext
+	// an open came while an earlier backend wasn't closed
+	overlap bool
+	// Close fails with it, the browser didn't close cleanly
+	closeErr error
 }
 
 func (d *fakeDriver) Open(ctx context.Context) (Backend, error) {
@@ -73,6 +81,17 @@ func (d *fakeDriver) Open(ctx context.Context) (Backend, error) {
 	if err := d.openErr; err != nil {
 		d.openErr = nil
 		return nil, err
+	}
+
+	for _, b := range d.backends {
+		if !b.closed.Load() {
+			d.overlap = true
+		}
+	}
+
+	// a browser that opens again has dropped its session cookies
+	if d.profile != nil {
+		d.profile.restart()
 	}
 
 	b := &fakeBackend{d: d}
@@ -103,6 +122,13 @@ func (b *fakeBackend) NewPage(ctx context.Context, opts PageOptions) (PageDriver
 		defer b.d.mu.Unlock()
 
 		fc := b.d.contexts[opts.Session]
+		if b.d.shared {
+			if b.d.profile == nil {
+				b.d.profile = &fakeContext{}
+			}
+			fc = b.d.profile
+		}
+
 		if fc == nil {
 			fc = &fakeContext{}
 		}
@@ -130,7 +156,11 @@ func (b *fakeBackend) EndSession(ctx context.Context, session string) error {
 
 func (b *fakeBackend) Close() error {
 	b.closed.Store(true)
-	return nil
+	return b.d.closeErr
+}
+
+func (b *fakeBackend) Shared() bool {
+	return b.d.shared
 }
 
 var fakeResponses = []Captured{
@@ -319,7 +349,7 @@ func (p *syncPage) SetCookies(ctx context.Context, u string, cookies []*http.Coo
 		p.setCookies = append(p.setCookies, c)
 		p.context.set(pu, c, true)
 	}
-	return p.call(ctx, "set_cookies")
+	return p.call(ctx, "set_cookies "+u)
 }
 
 func (p *syncPage) CookiesFor(ctx context.Context, urls []string) ([]*http.Cookie, error) {
@@ -429,6 +459,16 @@ func (fc *fakeContext) set(u *url.URL, c *http.Cookie, sync bool) {
 	if c.MaxAge >= 0 {
 		fc.cookies = append(fc.cookies, &sc)
 	}
+}
+
+// restart drops the session cookies, like a browser that closes
+func (fc *fakeContext) restart() {
+	fc.mu.Lock()
+	defer fc.mu.Unlock()
+
+	fc.cookies = slices.DeleteFunc(fc.cookies, func(c *http.Cookie) bool {
+		return c.Expires.IsZero()
+	})
 }
 
 func (fc *fakeContext) del(name string) {
@@ -790,6 +830,36 @@ func TestRetireAfter(t *testing.T) {
 	assert.True(t, core.IsPermanent(err))
 }
 
+// a browser that isn't shared opens while the retired one renders
+func TestRetireAfterOverlaps(t *testing.T) {
+	started, unblock := make(chan struct{}), make(chan struct{})
+	d := &fakeDriver{
+		hook: func(ctx context.Context, call string) error {
+			if call == "wait_visible .busy" {
+				close(started)
+				<-unblock
+			}
+			return nil
+		},
+	}
+	p := New(d, &Options{RetireAfter: 1})
+	defer p.Close()
+
+	first := make(chan error)
+	go func() {
+		_, err := send(t.Context(), p, Steps().WaitFor(".busy").Render(newRequest()))
+		first <- err
+	}()
+	<-started
+
+	_, err := send(t.Context(), p, Render(newRequest()))
+	require.NoError(t, err)
+	assert.True(t, d.overlap)
+
+	close(unblock)
+	require.NoError(t, <-first)
+}
+
 func TestCloseWhileRendering(t *testing.T) {
 	started, unblock := make(chan struct{}), make(chan struct{})
 	d := &fakeDriver{hook: func(ctx context.Context, call string) error {
@@ -1041,6 +1111,253 @@ func TestBusySessionStays(t *testing.T) {
 	assert.Empty(t, d.ended)
 }
 
+func TestShared(t *testing.T) {
+	tests := []struct {
+		name  string
+		jar   string
+		other string
+	}{
+		{
+			name:  "a named jar",
+			jar:   "a",
+			other: "",
+		},
+		{
+			name:  "the default jar",
+			jar:   "",
+			other: "a",
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			d := &fakeDriver{shared: true}
+			p := New(d, &Options{RetireAfter: 2})
+			defer p.Close()
+
+			render := func(jar string) error {
+				_, err := send(t.Context(), p, Render(newRequest()).CookieJar(jar))
+				return err
+			}
+
+			// no sessions, every page in the browser's own context
+			require.NoError(t, render(tt.jar))
+			require.NoError(t, render(tt.jar))
+			for _, page := range d.pages {
+				assert.Empty(t, page.opts.Session)
+			}
+
+			// the first render's jar binds it, also once it's reopened
+			err := render(tt.other)
+			assert.ErrorContains(t, err, fmt.Sprintf("renders for cookie jar %q", tt.jar))
+			assert.True(t, core.IsPermanent(err))
+			assert.Len(t, d.pages, 2)
+			assert.Len(t, d.backends, 1)
+
+			require.NoError(t, render(tt.jar))
+			assert.Len(t, d.backends, 2)
+			assert.Empty(t, d.ended)
+		})
+	}
+}
+
+func TestSharedRetireWaits(t *testing.T) {
+	started, unblock := make(chan struct{}), make(chan struct{})
+	d := &fakeDriver{
+		shared: true,
+		hook: func(ctx context.Context, call string) error {
+			if call == "wait_visible .busy" {
+				close(started)
+				<-unblock
+			}
+			return nil
+		},
+	}
+	p := New(d, &Options{RetireAfter: 1})
+	defer p.Close()
+
+	first := make(chan error)
+	go func() {
+		_, err := send(t.Context(), p, Steps().WaitFor(".busy").Render(newRequest()))
+		first <- err
+	}()
+	<-started
+
+	// the next one waits for the retired browser to close, they can't both hold the profile
+	ctx, cancel := context.WithTimeout(t.Context(), 50*time.Millisecond)
+	defer cancel()
+
+	_, err := send(ctx, p, Render(newRequest()))
+	assert.ErrorIs(t, err, context.DeadlineExceeded)
+	assert.Len(t, d.backends, 1)
+
+	// another jar doesn't wait to be refused
+	ctx, cancel = context.WithTimeout(t.Context(), time.Second)
+	defer cancel()
+
+	_, err = send(ctx, p, Render(newRequest()).CookieJar("a"))
+	assert.ErrorContains(t, err, "renders for cookie jar")
+
+	second := make(chan error)
+	go func() {
+		_, err := send(t.Context(), p, Render(newRequest()))
+		second <- err
+	}()
+
+	close(unblock)
+	require.NoError(t, <-first)
+	require.NoError(t, <-second)
+	assert.Len(t, d.backends, 2)
+	assert.False(t, d.overlap)
+}
+
+// the page budget starts once the retired browser closed
+func TestSharedWaitBudget(t *testing.T) {
+	started, unblock := make(chan struct{}), make(chan struct{})
+	d := &fakeDriver{
+		shared: true,
+		hook: func(ctx context.Context, call string) error {
+			if call == "wait_visible .busy" {
+				close(started)
+				<-unblock
+			}
+			return nil
+		},
+	}
+	p := New(d, &Options{
+		RetireAfter: 1,
+		PageTimeout: 100 * time.Millisecond,
+	})
+	defer p.Close()
+
+	first := make(chan error)
+	go func() {
+		_, err := send(t.Context(), p, Steps().WaitFor(".busy").Render(newRequest()))
+		first <- err
+	}()
+	<-started
+
+	second := make(chan error)
+	go func() {
+		_, err := send(t.Context(), p, Render(newRequest()))
+		second <- err
+	}()
+
+	time.Sleep(200 * time.Millisecond)
+	close(unblock)
+	<-first
+	require.NoError(t, <-second)
+}
+
+func TestSharedCloseWhileWaiting(t *testing.T) {
+	started, unblock := make(chan struct{}), make(chan struct{})
+	d := &fakeDriver{
+		shared: true,
+		hook: func(ctx context.Context, call string) error {
+			if call == "wait_visible .busy" {
+				close(started)
+				<-unblock
+			}
+			return nil
+		},
+	}
+	p := New(d, &Options{RetireAfter: 1})
+
+	first := make(chan error)
+	go func() {
+		_, err := send(t.Context(), p, Steps().WaitFor(".busy").Render(newRequest()))
+		first <- err
+	}()
+	<-started
+
+	second := make(chan error)
+	go func() {
+		_, err := send(t.Context(), p, Render(newRequest()))
+		second <- err
+	}()
+
+	closed := make(chan error)
+	go func() {
+		closed <- p.Close()
+	}()
+
+	require.Eventually(t, func() bool {
+		p.mu.Lock()
+		defer p.mu.Unlock()
+
+		return p.closed
+	}, time.Second, time.Millisecond)
+
+	// a new one is refused at once, it doesn't wait for the retired browser
+	ctx, cancel := context.WithTimeout(t.Context(), time.Second)
+	defer cancel()
+
+	_, err := send(ctx, p, Render(newRequest()))
+	assert.ErrorIs(t, err, errClosed)
+
+	close(unblock)
+	require.NoError(t, <-first)
+	require.NoError(t, <-closed)
+
+	err = <-second
+	assert.ErrorIs(t, err, errClosed)
+	assert.True(t, core.IsPermanent(err))
+	assert.Len(t, d.backends, 1)
+}
+
+// Close returns once the browser a page still renders in closed, with its error
+func TestSharedCloseWaits(t *testing.T) {
+	for _, tt := range []struct {
+		name        string
+		retireAfter int
+	}{
+		{
+			name: "open",
+		},
+		{
+			name:        "retired",
+			retireAfter: 1,
+		},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			started, unblock := make(chan struct{}), make(chan struct{})
+			d := &fakeDriver{
+				shared:   true,
+				closeErr: errors.New("killed"),
+				hook: func(ctx context.Context, call string) error {
+					if call == "wait_visible .busy" {
+						close(started)
+						<-unblock
+					}
+					return nil
+				},
+			}
+			p := New(d, &Options{RetireAfter: tt.retireAfter})
+
+			first := make(chan error)
+			go func() {
+				_, err := send(t.Context(), p, Steps().WaitFor(".busy").Render(newRequest()))
+				first <- err
+			}()
+			<-started
+
+			closed := make(chan error)
+			go func() {
+				closed <- p.Close()
+			}()
+
+			select {
+			case err := <-closed:
+				t.Fatalf("Close returned %v while a page renders", err)
+			case <-time.After(50 * time.Millisecond):
+			}
+
+			close(unblock)
+			require.NoError(t, <-first)
+			assert.ErrorContains(t, <-closed, "killed")
+		})
+	}
+}
+
 func TestCookieBridge(t *testing.T) {
 	d := &fakeDriver{}
 	p := New(d, nil)
@@ -1118,8 +1435,39 @@ func newSyncPool(t *testing.T, opts *Options, mw middlewaremanager.Middleware) (
 	if mw != nil {
 		pool = mw(p)
 	}
+	return d, middlewares.MultiCookieJar(syncSite(pool))
+}
 
-	rt := middlewares.MultiCookieJar(middlewaremanager.MiddlewareFunc(func(req *http.Request) (*http.Response, error) {
+// newSharedPool is newSyncPool on a shared browser, behind a PersistentCookieJar that loads the cookies
+// in saved, set on example.com in the run before
+func newSharedPool(t *testing.T, opts *Options, saved ...string) (*fakeDriver, http.RoundTripper) {
+	t.Helper()
+
+	d := &fakeDriver{
+		sync:   true,
+		shared: true,
+	}
+	p := New(d, opts)
+	t.Cleanup(func() {
+		p.Close()
+	})
+
+	store := middlewares.NewFileCookieStore(t.TempDir())
+	before := middlewares.PersistentCookieJar(store)(syncSite(nil))
+	plain(t, before, "", "http://example.com/", saved...)
+	require.NoError(t, before.(io.Closer).Close())
+
+	rt := middlewares.PersistentCookieJar(store)(syncSite(p))
+	t.Cleanup(func() {
+		rt.(io.Closer).Close()
+	})
+	return d, rt
+}
+
+// syncSite sends a request to pool, one with plain in its query to a site that sets the cookies in its
+// query's set
+func syncSite(pool http.RoundTripper) http.RoundTripper {
+	return middlewaremanager.MiddlewareFunc(func(req *http.Request) (*http.Response, error) {
 		if !req.URL.Query().Has("plain") {
 			return pool.RoundTrip(req)
 		}
@@ -1135,8 +1483,7 @@ func newSyncPool(t *testing.T, opts *Options, mw middlewaremanager.Middleware) (
 		}
 		resp.Header.Set("X-Cookie", req.Header.Get("Cookie"))
 		return resp, nil
-	}))
-	return d, rt
+	})
 }
 
 // plain gets u without rendering, setting the cookies in set, and returns the Cookie header the jar sent
@@ -1417,6 +1764,11 @@ func TestCookieSyncOtherHost(t *testing.T) {
 // navigateOther goes on to www.other.org
 func navigateOther(ctx context.Context, p *Page) error {
 	return p.Navigate("http://www.other.org/x")
+}
+
+// navigateFar goes on to example.com/far
+func navigateFar(ctx context.Context, p *Page) error {
+	return p.Navigate("http://example.com/far")
 }
 
 func TestCookieSyncOtherSite(t *testing.T) {
@@ -1868,7 +2220,7 @@ func TestCookieSyncWaitGivesUp(t *testing.T) {
 	var once sync.Once
 	started, unblock := make(chan struct{}), make(chan struct{})
 	d.hook = func(ctx context.Context, call string) error {
-		if call == "set_cookies" {
+		if strings.HasPrefix(call, "set_cookies") {
 			once.Do(func() {
 				close(started)
 			})
@@ -2006,4 +2358,1022 @@ func TestCookieSyncFailedRender(t *testing.T) {
 	resp, err := send(t.Context(), p, Render(newRequest().CookieJar("a")))
 	require.NoError(t, err)
 	assert.Equal(t, []string{"sid=1; Path=/"}, resp.Header.Values("Set-Cookie"))
+}
+
+func TestSharedContextWins(t *testing.T) {
+	// the run before saved sid, dom, pref and lang
+	expires := time.Now().Add(time.Hour).UTC().Truncate(time.Second)
+	d, rt := newSharedPool(t, nil,
+		"sid=jar; Path=/",
+		"dom=jar; Domain=example.com; Path=/",
+		"pref=a; Path=/",
+		"lang=en; Path=/; Expires="+expires.Format(http.TimeFormat),
+	)
+	d.profile = &fakeContext{}
+
+	u, err := url.Parse("http://example.com/")
+	require.NoError(t, err)
+
+	// logged in by hand in the profile since, it has a newer sid and dom, no pref, lang with the jar's value
+	// and a token. A profile keeps only persistent cookies, a browser drops the others when it closes.
+	for _, c := range []*http.Cookie{
+		{
+			Name:    "sid",
+			Value:   "profile",
+			Path:    "/",
+			Expires: expires,
+		},
+		{
+			Name:    "dom",
+			Value:   "profile",
+			Domain:  "example.com",
+			Path:    "/",
+			Expires: expires,
+		},
+		{
+			Name:    "lang",
+			Value:   "en",
+			Path:    "/",
+			Expires: expires.Add(time.Hour),
+		},
+		{
+			Name:    "token",
+			Value:   "profile",
+			Path:    "/",
+			Expires: expires,
+		},
+	} {
+		d.profile.set(u, c, false)
+	}
+
+	// the jar got token in this run, it's newer
+	plain(t, rt, "", "http://example.com/", "token=run; Path=/")
+
+	// pref and token go in, the page gives the jar the profile's sid and dom, lang is agreed on as it is
+	resp, err := send(t.Context(), rt, Render(newRequest()))
+	require.NoError(t, err)
+
+	var set []string
+	for _, c := range d.pages[0].setCookies {
+		set = append(set, c.Name)
+	}
+	assert.ElementsMatch(t, []string{"pref", "token"}, set)
+	assert.Equal(t, "run", d.profile.value("token"))
+
+	var got []string
+	for _, c := range resp.Cookies() {
+		got = append(got, c.Name+"="+c.Value)
+	}
+	assert.ElementsMatch(t, []string{"sid=profile", "dom=profile"}, got)
+	assert.ElementsMatch(t, []string{"sid=profile", "dom=profile", "pref=a", "lang=en", "token=run"}, strings.Split(plain(t, rt, "", "http://example.com/"), "; "))
+
+	// one agreed on as the profile had it goes once the jar drops it
+	plain(t, rt, "", "http://example.com/", "lang=; Path=/; Max-Age=0")
+	_, err = send(t.Context(), rt, Render(newRequest()))
+	require.NoError(t, err)
+	assert.Empty(t, d.profile.value("lang"))
+
+	// once synced a plain request's change goes in
+	plain(t, rt, "", "http://example.com/", "sid=new; Path=/")
+	_, err = send(t.Context(), rt, Render(newRequest()))
+	require.NoError(t, err)
+	assert.Equal(t, "new", d.profile.value("sid"))
+}
+
+// a render that fails before the jar gets the profile's copy and an unclean close don't put the jar's in
+func TestSharedContextWinsUnclean(t *testing.T) {
+	later := time.Now().Add(time.Hour).UTC().Truncate(time.Second)
+	d, rt := newSharedPool(t, &Options{RetireAfter: 1}, "sid=jar; Path=/; Expires="+later.Format(http.TimeFormat))
+	d.profile = &fakeContext{}
+	d.closeErr = errors.New("killed")
+	d.hook = func(ctx context.Context, call string) error {
+		if call == "wait_visible .busy" {
+			return errors.New("failed")
+		}
+		return nil
+	}
+
+	u, err := url.Parse("http://example.com/")
+	require.NoError(t, err)
+
+	d.profile.set(u, &http.Cookie{
+		Name:    "sid",
+		Value:   "profile",
+		Path:    "/",
+		Expires: later,
+	}, false)
+
+	_, err = send(t.Context(), rt, Steps().WaitFor(".busy").Render(newRequest()))
+	require.ErrorContains(t, err, "failed")
+
+	resp, err := send(t.Context(), rt, Render(newRequest()))
+	require.NoError(t, err)
+	assert.Len(t, d.backends, 2)
+	assert.Equal(t, "profile", d.profile.value("sid"))
+	require.Len(t, resp.Cookies(), 1)
+	assert.Equal(t, "profile", resp.Cookies()[0].Value)
+	assert.Equal(t, "sid=profile", plain(t, rt, "", "http://example.com/"))
+}
+
+// the request's own cookie isn't the jar's, it goes in over the profile's though the jar saved it too
+func TestSharedContextWinsOwn(t *testing.T) {
+	d, rt := newSharedPool(t, nil, "own=1; Path=/")
+	d.profile = &fakeContext{}
+
+	u, err := url.Parse("http://example.com/")
+	require.NoError(t, err)
+
+	d.profile.set(u, &http.Cookie{
+		Name:    "own",
+		Value:   "profile",
+		Path:    "/",
+		Expires: time.Now().Add(time.Hour),
+	}, false)
+
+	_, err = send(t.Context(), rt, Render(newRequest().SetHeader("Cookie", "own=1")))
+	require.NoError(t, err)
+	assert.Equal(t, "1", d.profile.value("own"))
+}
+
+// the request's own cookie goes in though the jar dropped the one it loaded
+func TestSharedLoadedDroppedOwn(t *testing.T) {
+	d, rt := newSharedPool(t, nil, "own=1; Path=/")
+	plain(t, rt, "", "http://example.com/", "own=; Path=/; Max-Age=0")
+
+	_, err := send(t.Context(), rt, Render(newRequest().SetHeader("Cookie", "own=2")))
+	require.NoError(t, err)
+	assert.Equal(t, "2", d.profile.value("own"))
+}
+
+// the jar's changes in this run win over the profile's, a delete too
+func TestSharedLoadedDropped(t *testing.T) {
+	later := time.Now().Add(time.Hour).UTC().Truncate(time.Second)
+	expires := later.Format(http.TimeFormat)
+	d, rt := newSharedPool(t, &Options{RetireAfter: 1},
+		"sid=1; Path=/; Expires="+expires,
+		"pref=a; Path=/; Expires="+expires,
+	)
+	d.profile = &fakeContext{}
+
+	u, err := url.Parse("http://example.com/")
+	require.NoError(t, err)
+
+	// the profile has them as they were saved
+	for _, c := range []*http.Cookie{
+		{
+			Name:    "sid",
+			Value:   "1",
+			Path:    "/",
+			Expires: later,
+		},
+		{
+			Name:    "pref",
+			Value:   "a",
+			Path:    "/",
+			Expires: later,
+		},
+	} {
+		d.profile.set(u, c, false)
+	}
+
+	// logged out in this run, and pref is kept longer
+	plain(t, rt, "", "http://example.com/",
+		"sid=; Path=/; Max-Age=0",
+		"pref=a; Path=/; Expires="+later.Add(time.Hour).Format(http.TimeFormat),
+	)
+
+	// sid goes from the profile and the page doesn't give it back, pref goes in
+	resp, err := send(t.Context(), rt, Render(newRequest()))
+	require.NoError(t, err)
+	assert.Empty(t, resp.Header.Values("Set-Cookie"))
+
+	var set, deleted []string
+	for _, c := range d.pages[0].setCookies {
+		if c.MaxAge < 0 {
+			deleted = append(deleted, c.Name)
+			continue
+		}
+		set = append(set, c.Name)
+	}
+	assert.Equal(t, []string{"pref"}, set)
+	assert.Equal(t, []string{"sid"}, deleted)
+	assert.Empty(t, d.profile.value("sid"))
+	assert.Equal(t, "pref=a", plain(t, rt, "", "http://example.com/"))
+
+	// after a clean close pref doesn't go in again. The profile saved sid's delete, so it's forgotten
+	// and sid, which the jar loaded, is deleted once more.
+	_, err = send(t.Context(), rt, Render(newRequest()))
+	require.NoError(t, err)
+	assert.Len(t, d.backends, 2)
+	require.Len(t, d.pages[1].setCookies, 1)
+	assert.Equal(t, "sid", d.pages[1].setCookies[0].Name)
+	assert.Negative(t, d.pages[1].setCookies[0].MaxAge)
+	assert.Empty(t, d.profile.value("sid"))
+}
+
+func TestSharedRestart(t *testing.T) {
+	d, rt := newSyncPool(t, &Options{RetireAfter: 1}, nil)
+	d.shared = true
+
+	u, err := url.Parse("http://example.com/")
+	require.NoError(t, err)
+
+	later := time.Now().Add(time.Hour).UTC().Truncate(time.Second)
+	expires := later.Format(http.TimeFormat)
+	plain(t, rt, "", "http://example.com/",
+		"sid=1; Path=/",
+		"keep=1; Path=/; Expires="+expires,
+		"pref=1; Path=/; Expires="+expires,
+		"gone=1; Path=/; Expires="+expires,
+		"far=1; Path=/far",
+	)
+
+	_, err = send(t.Context(), rt, Render(newRequest().Url("http://example.com/far")))
+	require.NoError(t, err)
+	assert.Len(t, d.pages[0].setCookies, 5)
+
+	// a plain request changes pref and drops gone, a render that failed changed keep
+	plain(t, rt, "", "http://example.com/",
+		"pref=2; Path=/; Expires="+expires,
+		"gone=; Path=/; Max-Age=0",
+	)
+	d.profile.set(u, &http.Cookie{
+		Name:    "keep",
+		Value:   "2",
+		Path:    "/",
+		Expires: later,
+	}, false)
+
+	// the next one dropped sid and far, the jar puts sid back, the jar gets keep. A page that doesn't
+	// have far didn't delete it.
+	resp, err := send(t.Context(), rt, Render(newRequest()))
+	require.NoError(t, err)
+	assert.Len(t, d.backends, 2)
+	require.Len(t, resp.Cookies(), 1)
+	assert.Equal(t, "keep", resp.Cookies()[0].Name)
+	assert.Equal(t, "2", resp.Cookies()[0].Value)
+
+	var set, deleted []string
+	for _, c := range d.pages[1].setCookies {
+		if c.MaxAge < 0 {
+			deleted = append(deleted, c.Name)
+			continue
+		}
+		set = append(set, c.Name)
+	}
+	assert.ElementsMatch(t, []string{"sid", "pref"}, set)
+	assert.Equal(t, []string{"gone"}, deleted)
+
+	assert.Equal(t, "2", d.profile.value("pref"))
+	assert.Empty(t, d.profile.value("gone"))
+	assert.ElementsMatch(t, []string{"sid=1", "keep=2", "pref=2"}, strings.Split(plain(t, rt, "", "http://example.com/"), "; "))
+	assert.Contains(t, plain(t, rt, "", "http://example.com/far"), "far=1")
+
+	// agreed on again, a page that changes nothing gives nothing
+	resp, err = send(t.Context(), rt, Render(newRequest()))
+	require.NoError(t, err)
+	assert.Empty(t, resp.Header.Values("Set-Cookie"))
+}
+
+func TestSharedRestartUnclean(t *testing.T) {
+	// pref is from the run before
+	later := time.Now().Add(time.Hour).UTC().Truncate(time.Second)
+	expires := later.Format(http.TimeFormat)
+	d, rt := newSharedPool(t, &Options{RetireAfter: 1}, "pref=1; Path=/; Expires="+expires)
+	d.closeErr = errors.New("killed")
+
+	plain(t, rt, "", "http://example.com/",
+		"sid=1; Path=/",
+		"keep=1; Path=/; Expires="+expires,
+		"far=1; Path=/far; Expires="+expires,
+		"farsid=1; Path=/far",
+	)
+
+	_, err := send(t.Context(), rt, Render(newRequest().Url("http://example.com/far")))
+	require.NoError(t, err)
+	assert.Len(t, d.pages[0].setCookies, 5)
+
+	// it was killed before it saved the last ones, it lost keep and has an older pref and far
+	u, err := url.Parse("http://example.com/")
+	require.NoError(t, err)
+
+	d.profile.del("keep")
+	for _, c := range []*http.Cookie{
+		{
+			Name:    "pref",
+			Value:   "0",
+			Path:    "/",
+			Expires: later,
+		},
+		{
+			Name:    "far",
+			Value:   "0",
+			Path:    "/far",
+			Expires: later,
+		},
+	} {
+		d.profile.set(u, c, false)
+	}
+
+	// a plain request changed pref since
+	plain(t, rt, "", "http://example.com/", "pref=2; Path=/; Expires="+expires)
+
+	// the jar's all go in again before the page, which ends up on /far. This one closes cleanly.
+	d.closeErr = nil
+	resp, err := send(t.Context(), rt, Steps().Run(navigateFar).Render(newRequest()))
+	require.NoError(t, err)
+	assert.Empty(t, resp.Header.Values("Set-Cookie"))
+
+	var set []string
+	for _, c := range d.pages[1].setCookies {
+		set = append(set, c.Name)
+	}
+	assert.ElementsMatch(t, []string{"sid", "keep", "pref", "far", "farsid"}, set)
+	assert.Equal(t, "1", d.profile.value("keep"))
+	assert.Equal(t, "2", d.profile.value("pref"))
+	assert.Equal(t, "1", d.profile.value("far"))
+	assert.Equal(t, "1", d.profile.value("farsid"))
+	assert.Contains(t, plain(t, rt, "", "http://example.com/far"), "far=1")
+
+	// not made Secure, plain http pages still get it
+	far, err := url.Parse("http://example.com/far")
+	require.NoError(t, err)
+
+	var sent []string
+	for _, c := range d.profile.sent(far) {
+		sent = append(sent, c.Name)
+	}
+	assert.Contains(t, sent, "far")
+
+	// they went in once, the session cookie goes in again after a clean close too
+	_, err = send(t.Context(), rt, Render(newRequest()))
+	require.NoError(t, err)
+	require.Len(t, d.pages[2].setCookies, 1)
+	assert.Equal(t, "sid", d.pages[2].setCookies[0].Name)
+}
+
+// a killed browser may have kept the cookies deleted last, they go again
+func TestSharedDeletedUnclean(t *testing.T) {
+	later := time.Now().Add(time.Hour).UTC().Truncate(time.Second)
+	expires := later.Format(http.TimeFormat)
+	d, rt := newSharedPool(t, &Options{RetireAfter: 1}, "sid=1; Path=/; Expires="+expires)
+	d.profile = &fakeContext{}
+	d.closeErr = errors.New("killed")
+
+	u, err := url.Parse("http://example.com/")
+	require.NoError(t, err)
+
+	old := []*http.Cookie{
+		{
+			Name:    "sid",
+			Value:   "1",
+			Path:    "/",
+			Expires: later,
+		},
+		{
+			Name:    "x",
+			Value:   "1",
+			Path:    "/",
+			Expires: later,
+		},
+	}
+	d.profile.set(u, old[0], false)
+
+	// a plain request logs out and sets x, the page deletes x
+	plain(t, rt, "", "http://example.com/",
+		"sid=; Path=/; Max-Age=0",
+		"x=1; Path=/; Expires="+expires,
+	)
+	_, err = send(t.Context(), rt, Steps().Click("del x").Render(newRequest()))
+	require.NoError(t, err)
+	assert.Empty(t, d.profile.value("sid"))
+	assert.Empty(t, d.profile.value("x"))
+	assert.Empty(t, plain(t, rt, "", "http://example.com/"))
+
+	// it was killed before it saved the deletes
+	for _, c := range old {
+		d.profile.set(u, c, false)
+	}
+
+	resp, err := send(t.Context(), rt, Render(newRequest()))
+	require.NoError(t, err)
+	assert.Len(t, d.backends, 2)
+	assert.Empty(t, resp.Header.Values("Set-Cookie"))
+	assert.Empty(t, d.profile.value("sid"))
+	assert.Empty(t, d.profile.value("x"))
+	assert.Empty(t, plain(t, rt, "", "http://example.com/"))
+}
+
+// one the browser refuses to take again after an unclean close stays in the jar, the copy the profile
+// has doesn't go there
+func TestSharedRestartUncleanRefused(t *testing.T) {
+	for _, kept := range []string{"", "1"} {
+		t.Run("profile has "+cmp.Or(kept, "none"), func(t *testing.T) {
+			d, rt := newSharedPool(t, &Options{RetireAfter: 1})
+			d.closeErr = errors.New("killed")
+
+			later := time.Now().Add(time.Hour).UTC().Truncate(time.Second)
+			expires := later.Format(http.TimeFormat)
+			plain(t, rt, "", "http://example.com/", "ref=1; Path=/; Expires="+expires)
+
+			_, err := send(t.Context(), rt, Render(newRequest()))
+			require.NoError(t, err)
+			assert.Equal(t, "1", d.profile.value("ref"))
+
+			// killed, the jar got one the browser refuses since. This one closes cleanly.
+			d.profile.del("ref")
+			if kept != "" {
+				u, err := url.Parse("http://example.com/")
+				require.NoError(t, err)
+
+				d.profile.set(u, &http.Cookie{
+					Name:    "ref",
+					Value:   kept,
+					Path:    "/",
+					Expires: later,
+				}, false)
+			}
+			d.closeErr = nil
+			plain(t, rt, "", "http://example.com/", "ref=refused; Path=/; Expires="+expires)
+
+			resp, err := send(t.Context(), rt, Render(newRequest()))
+			require.NoError(t, err)
+			assert.Empty(t, resp.Header.Values("Set-Cookie"))
+			assert.Equal(t, kept, d.profile.value("ref"))
+			assert.Equal(t, "ref=refused", plain(t, rt, "", "http://example.com/"))
+
+			// the jar's goes in again when it's sent
+			_, err = send(t.Context(), rt, Render(newRequest()))
+			require.NoError(t, err)
+			require.Len(t, d.pages[2].setCookies, 1)
+			assert.Equal(t, "ref", d.pages[2].setCookies[0].Name)
+			assert.Equal(t, "ref=refused", plain(t, rt, "", "http://example.com/"))
+		})
+	}
+}
+
+// a restore that fails is tried again at the next render
+func TestSharedRestartUncleanRetry(t *testing.T) {
+	for _, failing := range []string{"set_cookies http://example.com/far", "cookies_for"} {
+		t.Run(failing, func(t *testing.T) {
+			d, rt := newSharedPool(t, &Options{RetireAfter: 1})
+			d.closeErr = errors.New("killed")
+
+			expires := time.Now().Add(time.Hour).UTC().Format(http.TimeFormat)
+			plain(t, rt, "", "http://example.com/far", "far=1; Path=/far; Expires="+expires)
+
+			_, err := send(t.Context(), rt, Render(newRequest().Url("http://example.com/far")))
+			require.NoError(t, err)
+
+			// killed before it saved far, the next one fails to restore it and closes cleanly
+			d.profile.del("far")
+			d.closeErr = nil
+			var failed atomic.Bool
+			d.hook = func(ctx context.Context, call string) error {
+				if strings.HasPrefix(call, failing) && !failed.Swap(true) {
+					return errors.New("failed")
+				}
+				return nil
+			}
+
+			_, err = send(t.Context(), rt, Render(newRequest()))
+			require.ErrorContains(t, err, "failed")
+			d.profile.del("far")
+
+			_, err = send(t.Context(), rt, Render(newRequest()))
+			require.NoError(t, err)
+			assert.Equal(t, "1", d.profile.value("far"))
+		})
+	}
+}
+
+// a restore the browser won't ever take doesn't fail the render, the jar's goes in when it's sent
+func TestSharedRestartUncleanPermanent(t *testing.T) {
+	d, rt := newSharedPool(t, &Options{RetireAfter: 1})
+	d.closeErr = errors.New("killed")
+
+	expires := time.Now().Add(time.Hour).UTC().Format(http.TimeFormat)
+	plain(t, rt, "", "http://example.com/", "sid=1; Path=/; Expires="+expires)
+	plain(t, rt, "", "http://example.com/far", "far=1; Path=/far; Expires="+expires)
+
+	_, err := send(t.Context(), rt, Render(newRequest().Url("http://example.com/far")))
+	require.NoError(t, err)
+
+	// killed before it saved sid, the browser won't take far's URL. This one closes cleanly.
+	d.profile.del("sid")
+	d.closeErr = nil
+	d.hook = func(ctx context.Context, call string) error {
+		if call == "set_cookies http://example.com/far" || strings.Contains(call, "https://example.com/far") {
+			return core.Permanent(errors.New("failed"))
+		}
+		return nil
+	}
+
+	_, err = send(t.Context(), rt, Render(newRequest()))
+	require.NoError(t, err)
+	assert.Equal(t, "1", d.profile.value("sid"))
+
+	// sid is agreed on, far isn't
+	_, err = send(t.Context(), rt, Render(newRequest()))
+	require.NoError(t, err)
+	assert.Empty(t, d.pages[2].setCookies)
+
+	_, err = send(t.Context(), rt, Render(newRequest().Url("http://example.com/far")))
+	require.ErrorContains(t, err, "failed")
+}
+
+// a lookup the browser won't ever take doesn't fail the render
+func TestSharedRestartUncleanLookup(t *testing.T) {
+	d, rt := newSharedPool(t, &Options{RetireAfter: 1})
+	d.closeErr = errors.New("killed")
+
+	expires := time.Now().Add(time.Hour).UTC().Format(http.TimeFormat)
+	plain(t, rt, "", "http://example.com/far", "far=1; Path=/far; Expires="+expires)
+
+	_, err := send(t.Context(), rt, Render(newRequest().Url("http://example.com/far")))
+	require.NoError(t, err)
+
+	d.profile.del("far")
+	var failed atomic.Bool
+	d.hook = func(ctx context.Context, call string) error {
+		if strings.HasPrefix(call, "cookies_for") && !failed.Swap(true) {
+			return core.Permanent(errors.New("failed"))
+		}
+		return nil
+	}
+
+	_, err = send(t.Context(), rt, Render(newRequest()))
+	require.NoError(t, err)
+	assert.Equal(t, "1", d.profile.value("far"))
+	assert.Equal(t, "far=1", plain(t, rt, "", "http://example.com/far"))
+}
+
+// a render without the jar after an unclean close leaves restore to one with it
+func TestSharedRestartUncleanJarless(t *testing.T) {
+	d := &fakeDriver{
+		sync:     true,
+		shared:   true,
+		closeErr: errors.New("killed"),
+	}
+	p := New(d, &Options{RetireAfter: 1})
+	t.Cleanup(func() {
+		p.Close()
+	})
+
+	rt := middlewares.PersistentCookieJar(middlewares.NewFileCookieStore(t.TempDir()))(syncSite(p))
+	t.Cleanup(func() {
+		rt.(io.Closer).Close()
+	})
+
+	expires := time.Now().Add(time.Hour).UTC().Format(http.TimeFormat)
+	plain(t, rt, "", "http://example.com/", "keep=1; Path=/; Expires="+expires)
+	plain(t, rt, "", "http://example.com/far", "far=1; Path=/far; Expires="+expires)
+
+	_, err := send(t.Context(), rt, Render(newRequest().Url("http://example.com/far")))
+	require.NoError(t, err)
+
+	// killed before it saved far. The render without the jar fails before it reads the cookies, and closes
+	// cleanly.
+	d.profile.del("far")
+	d.closeErr = nil
+	d.hook = func(ctx context.Context, call string) error {
+		if call == "wait_visible .busy" {
+			return errors.New("failed")
+		}
+		return nil
+	}
+
+	_, err = send(t.Context(), syncSite(p), Steps().WaitFor(".busy").Render(newRequest()))
+	require.ErrorContains(t, err, "failed")
+	assert.Equal(t, "1", d.profile.value("keep"))
+
+	_, err = send(t.Context(), rt, Render(newRequest()))
+	require.NoError(t, err)
+	assert.Equal(t, "1", d.profile.value("keep"))
+	assert.Equal(t, "1", d.profile.value("far"))
+}
+
+// a request's own cookie the profile lost in an unclean close goes in again when it's sent
+func TestSharedRestartUncleanOwn(t *testing.T) {
+	d, rt := newSharedPool(t, &Options{RetireAfter: 1})
+	d.closeErr = errors.New("killed")
+
+	_, err := send(t.Context(), rt, Render(newRequest().SetHeader("Cookie", "own=1")))
+	require.NoError(t, err)
+	assert.Equal(t, "1", d.profile.value("own"))
+
+	d.profile.del("own")
+	_, err = send(t.Context(), rt, Render(newRequest().SetHeader("Cookie", "own=1")))
+	require.NoError(t, err)
+	assert.Equal(t, "1", d.profile.value("own"))
+}
+
+// a cookie held for the profile's copy that an unclean close lost is the jar's again
+func TestSharedContextWinsLost(t *testing.T) {
+	later := time.Now().Add(time.Hour).UTC().Truncate(time.Second)
+	d, rt := newSharedPool(t, &Options{RetireAfter: 1}, "sid=jar; Path=/; Expires="+later.Format(http.TimeFormat))
+	d.profile = &fakeContext{}
+	d.closeErr = errors.New("killed")
+	d.hook = func(ctx context.Context, call string) error {
+		if call == "wait_visible .busy" {
+			return errors.New("failed")
+		}
+		return nil
+	}
+
+	u, err := url.Parse("http://example.com/")
+	require.NoError(t, err)
+
+	d.profile.set(u, &http.Cookie{
+		Name:    "sid",
+		Value:   "profile",
+		Path:    "/",
+		Expires: later,
+	}, false)
+
+	_, err = send(t.Context(), rt, Steps().WaitFor(".busy").Render(newRequest()))
+	require.ErrorContains(t, err, "failed")
+
+	d.profile.del("sid")
+	resp, err := send(t.Context(), rt, Render(newRequest()))
+	require.NoError(t, err)
+	assert.Empty(t, resp.Header.Values("Set-Cookie"))
+	assert.Equal(t, "jar", d.profile.value("sid"))
+	assert.Equal(t, "sid=jar", plain(t, rt, "", "http://example.com/"))
+}
+
+// a clean close saved the deletes, an unclean one or a clean one before restore ran may have lost them
+func TestCookieSyncRestartDeleted(t *testing.T) {
+	k := cookieKey{
+		domain: "example.com",
+		path:   "/",
+		name:   "sid",
+	}
+
+	tests := []struct {
+		name   string
+		closes []bool
+		kept   bool
+	}{
+		{
+			name: "clean",
+			closes: []bool{
+				true,
+			},
+		},
+		{
+			name: "unclean",
+			closes: []bool{
+				false,
+			},
+			kept: true,
+		},
+		{
+			name: "clean before restore ran",
+			closes: []bool{
+				false,
+				true,
+			},
+			kept: true,
+		},
+	}
+	for _, tt := range tests {
+		s := newCookieSync()
+		s.shared = true
+		s.gone(k)
+
+		for _, clean := range tt.closes {
+			s.restart(clean)
+		}
+		assert.Equal(t, tt.kept, s.deleted[k], tt.name)
+		assert.Equal(t, tt.kept, s.unclean, tt.name)
+	}
+}
+
+// without a jar the response gives the cookies, a page's delete after an unclean close still shows
+func TestSharedRestartUncleanNoJar(t *testing.T) {
+	d := &fakeDriver{
+		sync:     true,
+		shared:   true,
+		closeErr: errors.New("killed"),
+	}
+	p := New(d, &Options{RetireAfter: 1})
+	defer p.Close()
+
+	expires := time.Now().Add(time.Hour).UTC().Format(http.TimeFormat)
+	resp, err := send(t.Context(), p, Steps().Click("set x=1; Path=/; Expires="+expires).Render(newRequest()))
+	require.NoError(t, err)
+	require.Len(t, resp.Cookies(), 1)
+	assert.Equal(t, "1", resp.Cookies()[0].Value)
+
+	resp, err = send(t.Context(), p, Steps().Click("del x").Render(newRequest()))
+	require.NoError(t, err)
+	require.Len(t, resp.Cookies(), 1)
+	assert.Equal(t, "x", resp.Cookies()[0].Name)
+	assert.Negative(t, resp.Cookies()[0].MaxAge)
+}
+
+func TestSharedContextWinsRedirect(t *testing.T) {
+	d, rt := newSharedPool(t, nil, "sid=jar; Path=/start")
+	d.profile = &fakeContext{}
+
+	u, err := url.Parse("http://example.com/start")
+	require.NoError(t, err)
+
+	d.profile.set(u, &http.Cookie{
+		Name:    "sid",
+		Value:   "profile",
+		Path:    "/start",
+		Expires: time.Now().Add(time.Hour),
+	}, false)
+
+	// the page ends up on /final, which doesn't send sid, the jar gets the profile's still
+	resp, err := send(t.Context(), rt, Render(newRequest().Url("http://example.com/start")))
+	require.NoError(t, err)
+	assert.Empty(t, d.pages[0].setCookies)
+	require.Len(t, resp.Cookies(), 1)
+	assert.Equal(t, "profile", resp.Cookies()[0].Value)
+	assert.Equal(t, "sid=profile", plain(t, rt, "", "http://example.com/start"))
+}
+
+// the copy a page makes wins over the profile's older one, though that one expires later
+func TestSharedNewCopy(t *testing.T) {
+	d, rt := newSyncPool(t, nil, nil)
+	d.shared = true
+	d.profile = &fakeContext{}
+
+	u, err := url.Parse("https://example.com/")
+	require.NoError(t, err)
+
+	now := time.Now().UTC().Truncate(time.Second)
+	d.profile.set(u, &http.Cookie{
+		Name:    "sid",
+		Value:   "old",
+		Path:    "/",
+		Secure:  true,
+		Expires: now.Add(365 * 24 * time.Hour),
+	}, false)
+
+	// the page sets a partitioned one for an hour, the profile has two copies then
+	set := "set sid=new; Path=/; Secure; Partitioned; Expires=" + now.Add(time.Hour).Format(http.TimeFormat)
+	resp, err := send(t.Context(), rt, Steps().Click(set).Render(newRequest().Url("https://example.com/start")))
+	require.NoError(t, err)
+	require.Len(t, resp.Cookies(), 1)
+	assert.Equal(t, "new", resp.Cookies()[0].Value)
+
+	cookies := d.profile.sent(u)
+	require.Len(t, cookies, 1)
+	assert.Equal(t, "new", cookies[0].Value)
+	assert.Equal(t, "sid=new", plain(t, rt, "", "https://example.com/"))
+}
+
+func TestSharedSecondCopy(t *testing.T) {
+	d, rt := newSyncPool(t, nil, nil)
+	d.shared = true
+	d.profile = &fakeContext{}
+
+	u, err := url.Parse("https://example.com/")
+	require.NoError(t, err)
+
+	// the profile has two copies, the fake lists the partitioned one first, the other expires later
+	now := time.Now().Truncate(time.Second)
+	d.profile.set(u, &http.Cookie{
+		Name:        "sid",
+		Value:       "old",
+		Path:        "/",
+		Secure:      true,
+		Expires:     now.Add(time.Hour),
+		Partitioned: true,
+	}, false)
+	d.profile.set(u, &http.Cookie{
+		Name:    "sid",
+		Value:   "new",
+		Path:    "/",
+		Secure:  true,
+		Expires: now.Add(2 * time.Hour),
+	}, false)
+
+	resp, err := send(t.Context(), rt, Render(newRequest().Url("https://example.com/start")))
+	require.NoError(t, err)
+	require.Len(t, resp.Cookies(), 1)
+	assert.Equal(t, "new", resp.Cookies()[0].Value)
+
+	cookies := d.profile.sent(u)
+	require.Len(t, cookies, 1)
+	assert.Equal(t, "new", cookies[0].Value)
+}
+
+func TestCookieSyncPick(t *testing.T) {
+	now := time.Now()
+	later := now.Add(time.Hour)
+
+	tests := []struct {
+		name string
+		// the agreed copy, nil for none
+		base *http.Cookie
+		// the copies before the page
+		had  []*http.Cookie
+		a    *http.Cookie
+		b    *http.Cookie
+		want string
+	}{
+		{
+			name: "b is the page's, a expires later",
+			had: []*http.Cookie{
+				{
+					Value:   "1",
+					Expires: later,
+				},
+			},
+			a: &http.Cookie{
+				Value:   "1",
+				Expires: later,
+			},
+			b: &http.Cookie{
+				Value:       "2",
+				Expires:     now,
+				Partitioned: true,
+			},
+			want: "2",
+		},
+		{
+			name: "a is the page's",
+			had: []*http.Cookie{
+				{
+					Value:   "2",
+					Expires: later,
+				},
+			},
+			a: &http.Cookie{
+				Value:   "1",
+				Expires: now,
+			},
+			b: &http.Cookie{
+				Value:   "2",
+				Expires: later,
+			},
+			want: "1",
+		},
+		{
+			name: "both were there, b expires later",
+			had: []*http.Cookie{
+				{
+					Value:   "1",
+					Expires: now,
+				},
+				{
+					Value:   "2",
+					Expires: later,
+				},
+			},
+			a: &http.Cookie{
+				Value:   "1",
+				Expires: now,
+			},
+			b: &http.Cookie{
+				Value:   "2",
+				Expires: later,
+			},
+			want: "2",
+		},
+		{
+			name: "the page changed a, the agreed copy counts before had",
+			base: &http.Cookie{
+				Value: "2",
+			},
+			had: []*http.Cookie{
+				{
+					Value: "1",
+				},
+			},
+			a: &http.Cookie{
+				Value: "1",
+			},
+			b: &http.Cookie{
+				Value: "2",
+			},
+			want: "1",
+		},
+		{
+			name: "the page changed b",
+			base: &http.Cookie{
+				Value: "1",
+			},
+			a: &http.Cookie{
+				Value: "1",
+			},
+			b: &http.Cookie{
+				Value: "2",
+			},
+			want: "2",
+		},
+		{
+			name: "the page changed a",
+			base: &http.Cookie{
+				Value: "2",
+			},
+			a: &http.Cookie{
+				Value: "1",
+			},
+			b: &http.Cookie{
+				Value: "2",
+			},
+			want: "1",
+		},
+		{
+			name: "the page changed both, b expires later",
+			base: &http.Cookie{
+				Value: "0",
+			},
+			a: &http.Cookie{
+				Value:   "1",
+				Expires: now,
+			},
+			b: &http.Cookie{
+				Value:   "2",
+				Expires: later,
+			},
+			want: "2",
+		},
+		{
+			name: "a expires later",
+			a: &http.Cookie{
+				Value:   "1",
+				Expires: later,
+			},
+			b: &http.Cookie{
+				Value:       "2",
+				Expires:     now,
+				Partitioned: true,
+			},
+			want: "1",
+		},
+		{
+			name: "a session one, the partitioned",
+			a: &http.Cookie{
+				Value: "1",
+			},
+			b: &http.Cookie{
+				Value:       "2",
+				Expires:     later,
+				Partitioned: true,
+			},
+			want: "2",
+		},
+		{
+			name: "a partitioned session one and a persistent one, the partitioned",
+			a: &http.Cookie{
+				Value:       "1",
+				Partitioned: true,
+			},
+			b: &http.Cookie{
+				Value:   "2",
+				Expires: later,
+			},
+			want: "1",
+		},
+		{
+			name: "the same expiry, the partitioned",
+			a: &http.Cookie{
+				Value:       "1",
+				Expires:     now,
+				Partitioned: true,
+			},
+			b: &http.Cookie{
+				Value:   "2",
+				Expires: now,
+			},
+			want: "1",
+		},
+		{
+			name: "alike, the first",
+			a: &http.Cookie{
+				Value: "1",
+			},
+			b: &http.Cookie{
+				Value: "2",
+			},
+			want: "1",
+		},
+	}
+	for _, tt := range tests {
+		k := cookieKey{
+			domain: "example.com",
+			path:   "/",
+			name:   "sid",
+		}
+
+		s := newCookieSync()
+		if tt.base != nil {
+			s.cookies[k] = synced{
+				browser: stampOf(tt.base),
+			}
+		}
+
+		var had []stamp
+		for _, c := range tt.had {
+			had = append(had, stampOf(c))
+		}
+		assert.Equal(t, tt.want, s.pick(k, tt.a, tt.b, had).Value, tt.name)
+	}
 }

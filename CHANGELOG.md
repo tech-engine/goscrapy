@@ -8,6 +8,11 @@ GoScrapy follows [semver](https://semver.org). While we are on v0.x, a minor rel
 
 From v1.0.0 onwards, everything exported outside `internal/` stays backward compatible until v2. The `_examples`, log messages and the TUI layout aren't covered by this.
 
+## v1.11.0 (2026-12-20)
+
+- The request's jar also tells the cookies PersistentCookieJar loaded from its store, as it loaded them, so a downloader with cookies of its own, like a browser's profile, can tell what changed in the run.
+- Bumped gocsv.
+
 ## v1.10.1 (2026-12-19)
 
 - Fixed MultiCookieJar and PersistentCookieJar dropping a cookie's `Partitioned` attribute, so a browser can set the cookie back in the site's partition.

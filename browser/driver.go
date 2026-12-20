@@ -25,9 +25,20 @@ type Backend interface {
 	Close() error
 }
 
+// SharedBackend is a Backend that can render every page in the browser's own context, e.g. a profile's
+// kept between runs. When Shared reports true the pool opens no sessions on it, max_sessions and
+// session_idle don't apply, and its renders take one cookie jar, the first one's. Its pages have the
+// browser's proxy, NewPage fails for another. The next one opens once Close returned, so Close mustn't
+// hang. It has the cookies this one had, the pool doesn't set them again, so Close fails when the browser
+// didn't close cleanly and may have lost some.
+type SharedBackend interface {
+	Shared() bool
+}
+
 type PageOptions struct {
 	// names the context the page shares with the other pages of a session, empty for a context of
-	// its own. A session has one proxy, and its name isn't used again after EndSession.
+	// its own, or on a shared backend. A session has one proxy, and its name isn't used again after
+	// EndSession.
 	Session string
 	// req.Proxy, it may hold user:pass
 	Proxy string

@@ -22,6 +22,22 @@ type cookieSync struct {
 	// a page's turn, held over the calls to the browser, so the pages of a session sync one at a time
 	turn    chan struct{}
 	cookies map[cookieKey]synced
+	// a shared browser's, its own cookies win over the ones the jar loaded from its store and didn't
+	// change since, until they're synced once, so a profile's login isn't replaced with an older saved one
+	shared bool
+	// a shared browser's cookies the jar and the context both deleted since it last closed cleanly, the
+	// jar's loaded copy is compared no more
+	deleted map[cookieKey]bool
+	// the browser didn't close cleanly since, it may have lost what they agreed on
+	unclean bool
+}
+
+// copies are the copies of cookies a context has, by key
+type copies map[cookieKey][]stamp
+
+// loadedJar is a cookie jar that tells the cookies it loaded from its store, as goscrapy's do
+type loadedJar interface {
+	Loaded(u *url.URL) []*http.Cookie
 }
 
 // cookieKey is a cookie as the browser tells it apart
@@ -40,6 +56,8 @@ type synced struct {
 	// the jar has it, so it's deleted in the context once the jar drops it. The request's own cookies
 	// aren't the jar's.
 	inJar bool
+	// held back for the context's copy, a page gives it to the jar, so the jar's doesn't go in again
+	held bool
 }
 
 // stamp is what a change of a cookie shows in, a page that makes it partitioned or not changes it too
@@ -53,6 +71,7 @@ func newCookieSync() *cookieSync {
 	return &cookieSync{
 		turn:    make(chan struct{}, 1),
 		cookies: make(map[cookieKey]synced),
+		deleted: make(map[cookieKey]bool),
 	}
 }
 
@@ -83,9 +102,10 @@ func (s stamp) equal(o stamp) bool {
 }
 
 // push sets the cookies req carries that the context doesn't have, deletes the ones the jar dropped,
-// and returns req's header without its cookies. The jar's go with their attributes, the header's own
-// host only on path /, and a jar cookie with the name of one of those isn't set.
-func (s *cookieSync) push(ctx context.Context, cs CookieSyncer, req *http.Request) (http.Header, error) {
+// and returns req's header without its cookies, on a shared browser also what the context has before
+// the page. The jar's go with their attributes, the header's own host only on path /, and a jar cookie
+// with the name of one of those isn't set.
+func (s *cookieSync) push(ctx context.Context, cs CookieSyncer, req *http.Request) (http.Header, copies, error) {
 	header := req.Header.Clone()
 	if header == nil {
 		header = make(http.Header)
@@ -95,7 +115,7 @@ func (s *cookieSync) push(ctx context.Context, cs CookieSyncer, req *http.Reques
 
 	own, removed, err := ownCookies(req, raw)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 
 	jar, _ := core.ExtractCtxValue(req.Context(), "GOSCookieJar").(http.CookieJar)
@@ -107,9 +127,13 @@ func (s *cookieSync) push(ctx context.Context, cs CookieSyncer, req *http.Reques
 	}
 
 	if err := s.lock(ctx); err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	defer s.unlock()
+
+	if err := s.restore(ctx, cs, jar); err != nil {
+		return nil, nil, err
+	}
 
 	// read in the page's turn, another page of the session may have just given the jar a newer one
 	cookies := own
@@ -125,45 +149,46 @@ func (s *cookieSync) push(ctx context.Context, cs CookieSyncer, req *http.Reques
 	}
 
 	var set []*http.Cookie
-	var urls []string
 	for _, c := range cookies {
-		k := keyOf(host, c)
-		if old, ok := s.cookies[k]; ok && old.jar.equal(stampOf(c)) {
+		if old, ok := s.cookies[keyOf(host, c)]; ok && old.jar.equal(stampOf(c)) {
 			continue
 		}
-
 		set = append(set, c)
-		if u := k.url(); !slices.Contains(urls, u) {
+	}
+
+	var loaded []*http.Cookie
+	if s.shared {
+		if lj, ok := jar.(loadedJar); ok {
+			loaded = dotted(lj.Loaded(req.URL))
+		}
+
+		if set, err = s.contextWins(ctx, cs, host, set, own, loaded); err != nil {
+			return nil, nil, err
+		}
+	}
+
+	var urls []string
+	for _, c := range set {
+		if u := keyOf(host, c).url(); !slices.Contains(urls, u) {
 			urls = append(urls, u)
 		}
 	}
 
-	dropped := s.dropped(jar, ownKeys)
-	if len(set) == 0 && len(dropped) == 0 {
-		return header, nil
+	dropped := s.dropped(host, jar, ownKeys, loaded)
+	if len(set) == 0 && len(dropped) == 0 && !s.shared {
+		return header, nil, nil
 	}
 
 	if len(set) > 0 {
 		if err := cs.SetCookies(ctx, req.URL.String(), set); err != nil {
-			return nil, fmt.Errorf("browser: set cookies: %w", err)
+			return nil, nil, fmt.Errorf("browser: set cookies: %w", err)
 		}
 	}
 
 	// each at its own URL, a host only cookie may be another host's
 	for _, k := range dropped {
-		// Secure, a __Host- or __Secure- cookie isn't set without it
-		gone := &http.Cookie{
-			Name:   k.name,
-			Path:   k.path,
-			Secure: true,
-			MaxAge: -1,
-		}
-		if strings.HasPrefix(k.domain, ".") {
-			gone.Domain = k.domain
-		}
-
-		if err := cs.SetCookies(ctx, k.url(), []*http.Cookie{gone}); err != nil {
-			return nil, fmt.Errorf("browser: set cookies: %w", err)
+		if err := cs.SetCookies(ctx, k.url(), []*http.Cookie{k.deletion()}); err != nil {
+			return nil, nil, fmt.Errorf("browser: set cookies: %w", err)
 		}
 
 		if u := k.url(); !slices.Contains(urls, u) {
@@ -171,9 +196,14 @@ func (s *cookieSync) push(ctx context.Context, cs CookieSyncer, req *http.Reques
 		}
 	}
 
+	// the profile's cookies have no base, the page's copy of one is told apart from them by what was there
+	if s.shared {
+		urls = append(urls, req.URL.String())
+	}
+
 	got, err := cs.CookiesFor(ctx, urls)
 	if err != nil {
-		return nil, fmt.Errorf("browser: cookies: %w", err)
+		return nil, nil, fmt.Errorf("browser: cookies: %w", err)
 	}
 
 	index := func(k cookieKey) int {
@@ -200,15 +230,246 @@ func (s *cookieSync) push(ctx context.Context, cs CookieSyncer, req *http.Reques
 
 	for _, k := range dropped {
 		if index(k) < 0 {
+			s.gone(k)
+		}
+	}
+
+	if !s.shared {
+		return header, nil, nil
+	}
+
+	had := make(copies)
+	for _, g := range got {
+		k := keyOf(host, g)
+		had[k] = append(had[k], stampOf(g))
+	}
+	return header, had, nil
+}
+
+// contextWins takes out of set the cookies the jar has as it loaded them, the context has and they
+// haven't synced yet, the context's may be newer. One it has as the jar does is agreed on, another counts
+// as changed by the page, so the jar gets it wherever the page ends up. One it doesn't have goes in, a
+// new profile can't be told from a logged out one. s must be locked.
+func (s *cookieSync) contextWins(ctx context.Context, cs CookieSyncer, host string, set, own, loaded []*http.Cookie) ([]*http.Cookie, error) {
+	unsynced := s.unsynced(host, loaded)
+	older := func(c *http.Cookie) bool {
+		if slices.Contains(own, c) {
+			return false
+		}
+
+		return slices.ContainsFunc(unsynced, func(l *http.Cookie) bool {
+			return keyOf(host, l) == keyOf(host, c) && stampOf(l).equal(stampOf(c))
+		})
+	}
+
+	var urls []string
+	for _, c := range set {
+		if u := keyOf(host, c).url(); older(c) && !slices.Contains(urls, u) {
+			urls = append(urls, u)
+		}
+	}
+
+	if len(urls) == 0 {
+		return set, nil
+	}
+
+	got, err := cs.CookiesFor(ctx, urls)
+	if err != nil {
+		return nil, fmt.Errorf("browser: cookies: %w", err)
+	}
+
+	var push []*http.Cookie
+	for _, c := range set {
+		if !older(c) {
+			push = append(push, c)
+			continue
+		}
+
+		k := keyOf(host, c)
+		has := slices.ContainsFunc(got, func(g *http.Cookie) bool {
+			return keyOf(host, g) == k
+		})
+		if !has {
+			push = append(push, c)
+			continue
+		}
+
+		browser := stampOf(c)
+		bc := took(got, host, c)
+		if bc != nil {
+			browser = stampOf(bc)
+		}
+
+		s.cookies[k] = synced{
+			jar:     stampOf(c),
+			browser: browser,
+			inJar:   true,
+			held:    bc == nil,
+		}
+	}
+	return push, nil
+}
+
+// restart is for the next browser of a profile, once this one closed. The profile keeps what they agreed
+// on but for the session cookies and the expired ones, so the jar puts them back. When it didn't close
+// cleanly it may have lost any, restore sets the jar's again then. A held one isn't agreed on, the next
+// browser's copy is told apart again.
+func (s *cookieSync) restart(clean bool) {
+	s.turn <- struct{}{}
+	defer s.unlock()
+
+	// a clean one that didn't restore still misses what the one before lost
+	unclean := !clean || s.unclean
+
+	now := time.Now()
+	for k, sc := range s.cookies {
+		switch {
+		case sc.held:
+			delete(s.cookies, k)
+		case unclean && sc.inJar:
+			// restore sets the jar's again
+		case !sc.browser.expires.After(now):
 			delete(s.cookies, k)
 		}
 	}
-	return header, nil
+
+	if unclean {
+		s.unclean = true
+		return
+	}
+	clear(s.deleted)
+}
+
+// restore makes the profile what they agreed on again after an unclean close, before a page can see
+// what it lost. The jar's cookies are set again and the deleted ones deleted again, each at its own URL,
+// over http when it isn't Secure, the browser makes one set over https Secure. An error that may pass is
+// tried again at the next push. s must be locked.
+func (s *cookieSync) restore(ctx context.Context, cs CookieSyncer, jar http.CookieJar) error {
+	// it's left to a render with the jar
+	if !s.unclean || jar == nil {
+		return nil
+	}
+
+	var keys []cookieKey
+	for k, sc := range s.cookies {
+		if sc.inJar {
+			keys = append(keys, k)
+		}
+	}
+	for k := range s.deleted {
+		if _, ok := s.cookies[k]; !ok {
+			keys = append(keys, k)
+		}
+	}
+	sortKeys(keys)
+	has := jarHas(jar, keys)
+
+	// dropped deletes the ones the jar dropped since
+	keys = slices.DeleteFunc(keys, func(k cookieKey) bool {
+		_, ok := s.cookies[k]
+		return ok && has[k] == nil
+	})
+
+	at := func(k cookieKey) string {
+		if c := has[k]; c != nil && !c.Secure {
+			return "http://" + strings.TrimPrefix(k.url(), "https://")
+		}
+		return k.url()
+	}
+
+	sets := make(map[string][]*http.Cookie)
+	var urls []string
+	for _, k := range keys {
+		c := has[k]
+		if c == nil {
+			c = k.deletion()
+		}
+
+		u := at(k)
+		if _, ok := sets[u]; !ok {
+			urls = append(urls, u)
+		}
+		sets[u] = append(sets[u], c)
+	}
+
+	// a URL the browser won't ever take isn't looked up
+	failed := make(map[string]bool)
+	for _, u := range urls {
+		err := cs.SetCookies(ctx, u, sets[u])
+		if err != nil && !core.IsPermanent(err) {
+			return fmt.Errorf("browser: set cookies: %w", err)
+		}
+		failed[u] = err != nil
+	}
+
+	var lookups []string
+	for _, k := range keys {
+		if u := k.url(); has[k] != nil && !failed[at(k)] && !slices.Contains(lookups, u) {
+			lookups = append(lookups, u)
+		}
+	}
+
+	var got []*http.Cookie
+	if len(lookups) > 0 {
+		var err error
+		if got, err = cs.CookiesFor(ctx, lookups); err != nil && !core.IsPermanent(err) {
+			return fmt.Errorf("browser: cookies: %w", err)
+		}
+	}
+
+	s.unclean = false
+	for _, k := range keys {
+		c := has[k]
+		if c == nil {
+			continue
+		}
+
+		sc := synced{
+			jar:   stampOf(c),
+			inJar: true,
+		}
+
+		// the copy it has of one it refused doesn't go to the jar, the jar's goes in when it's sent
+		bc := took(got, k.domain, c)
+		if bc == nil {
+			i := slices.IndexFunc(got, func(g *http.Cookie) bool {
+				return keyOf(k.domain, g) == k
+			})
+			if i < 0 {
+				delete(s.cookies, k)
+				continue
+			}
+			sc.jar, bc = s.cookies[k].jar, got[i]
+		}
+
+		sc.browser = stampOf(bc)
+		s.cookies[k] = sc
+	}
+	return nil
+}
+
+// unsynced are the cookies of loaded that haven't synced since the jar loaded them. s must be locked.
+func (s *cookieSync) unsynced(host string, loaded []*http.Cookie) []*http.Cookie {
+	return slices.DeleteFunc(slices.Clone(loaded), func(c *http.Cookie) bool {
+		k := keyOf(host, c)
+		_, ok := s.cookies[k]
+		_, gone := s.deleted[k]
+		return ok || gone
+	})
+}
+
+// gone is for a cookie the jar and the context both deleted. s must be locked.
+func (s *cookieSync) gone(k cookieKey) {
+	delete(s.cookies, k)
+	if s.shared {
+		s.deleted[k] = true
+	}
 }
 
 // dropped are the cookies the jar had that it doesn't have anymore, e.g. after a plain request's
-// logout, but for the request's own. s must be locked.
-func (s *cookieSync) dropped(jar http.CookieJar, own map[cookieKey]bool) []cookieKey {
+// logout, but for the request's own. On a shared browser also the ones of loaded it dropped before
+// they synced. s must be locked.
+func (s *cookieSync) dropped(host string, jar http.CookieJar, own map[cookieKey]bool, loaded []*http.Cookie) []cookieKey {
 	if jar == nil {
 		return nil
 	}
@@ -216,6 +477,12 @@ func (s *cookieSync) dropped(jar http.CookieJar, own map[cookieKey]bool) []cooki
 	var keys []cookieKey
 	for k, sc := range s.cookies {
 		if sc.inJar && !own[k] {
+			keys = append(keys, k)
+		}
+	}
+
+	for _, c := range s.unsynced(host, loaded) {
+		if k := keyOf(host, c); !own[k] {
 			keys = append(keys, k)
 		}
 	}
@@ -229,9 +496,9 @@ func (s *cookieSync) dropped(jar http.CookieJar, own map[cookieKey]bool) []cooki
 }
 
 // pull returns the context's cookies that changed since the jar and the context last agreed, a deleted
-// one expired, Domain as Set-Cookie has it. keep gives them to the jar and agrees on them, a snapshot
-// only looks.
-func (s *cookieSync) pull(ctx context.Context, pd PageDriver, cs CookieSyncer, req *http.Request, keep bool) ([]*http.Cookie, error) {
+// one expired, Domain as Set-Cookie has it. had is what push found before the page. keep gives them to
+// the jar and agrees on them, a snapshot only looks.
+func (s *cookieSync) pull(ctx context.Context, pd PageDriver, cs CookieSyncer, req *http.Request, had copies, keep bool) ([]*http.Cookie, error) {
 	host := keyHost(req.URL)
 
 	if err := s.lock(ctx); err != nil {
@@ -281,11 +548,8 @@ func (s *cookieSync) pull(ctx context.Context, pd PageDriver, cs CookieSyncer, r
 				continue
 			}
 
-			// the copy the page changed counts, the first listed if it changed more
 			twice[k] = true
-			if old, ok := s.cookies[k]; ok && old.browser.equal(stampOf(current[i])) {
-				current[i] = c
-			}
+			current[i] = s.pick(k, current[i], c, had[k])
 		}
 	}
 	add(now)
@@ -415,7 +679,7 @@ func (s *cookieSync) pull(ctx context.Context, pd PageDriver, cs CookieSyncer, r
 		jc := has[ch.key]
 		switch {
 		case ch.browser == nil && jc == nil:
-			delete(s.cookies, ch.key)
+			s.gone(ch.key)
 		case ch.browser != nil && jc != nil && forJar[i] != nil && stampOf(jc).equal(stampOf(forJar[i])) && !twice[ch.key]:
 			s.cookies[ch.key] = synced{
 				jar:     stampOf(jc),
@@ -425,6 +689,37 @@ func (s *cookieSync) pull(ctx context.Context, pd PageDriver, cs CookieSyncer, r
 		}
 	}
 	return cookies, nil
+}
+
+// pick is the copy of a cookie that counts when the context has two: the one the page changed, else the
+// one that wasn't in had, the copies before the page, else the one that expires later, as one set again
+// with the same Max-Age does, else a partitioned one, Chrome keeps one only when the site asks for it
+func (s *cookieSync) pick(k cookieKey, a, b *http.Cookie, had []stamp) *http.Cookie {
+	if old, ok := s.cookies[k]; ok {
+		switch {
+		case old.browser.equal(stampOf(a)):
+			return b
+		case old.browser.equal(stampOf(b)):
+			return a
+		}
+	}
+
+	hadA := slices.ContainsFunc(had, stampOf(a).equal)
+	hadB := slices.ContainsFunc(had, stampOf(b).equal)
+
+	switch {
+	case hadA && !hadB:
+		return b
+	case hadB && !hadA:
+		return a
+	case !a.Expires.IsZero() && b.Expires.After(a.Expires):
+		return b
+	case !b.Expires.IsZero() && a.Expires.After(b.Expires):
+		return a
+	case b.Partitioned && !a.Partitioned:
+		return b
+	}
+	return a
 }
 
 // keepOne sets cookies from req's page, so the context drops its other copies of them, and returns the
@@ -624,6 +919,21 @@ func (k cookieKey) url() string {
 		host = "[" + host + "]"
 	}
 	return "https://" + host + k.path
+}
+
+// deletion is the cookie that deletes k's. It's Secure, a __Host- or __Secure- cookie isn't set without
+// it.
+func (k cookieKey) deletion() *http.Cookie {
+	c := &http.Cookie{
+		Name:   k.name,
+		Path:   k.path,
+		Secure: true,
+		MaxAge: -1,
+	}
+	if strings.HasPrefix(k.domain, ".") {
+		c.Domain = k.domain
+	}
+	return c
 }
 
 func sortKeys(keys []cookieKey) {
