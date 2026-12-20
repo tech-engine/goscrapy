@@ -506,9 +506,13 @@ func (fc *fakeContext) sent(u *url.URL) []*http.Cookie {
 	return append(partitioned, cookies...)
 }
 
-// fakeHost is u's host in punycode, as Chrome has it
+// fakeHost is u's host as Chrome has it for the tests' hosts, in punycode, an IPv6 one in brackets
 func fakeHost(u *url.URL) string {
-	host, err := idna.Lookup.ToASCII(u.Hostname())
+	if strings.HasPrefix(u.Host, "[") {
+		return strings.TrimSuffix(u.Host, ":"+u.Port())
+	}
+
+	host, err := idna.Punycode.ToASCII(strings.ToLower(u.Hostname()))
 	if err != nil {
 		panic(err)
 	}
@@ -1420,6 +1424,46 @@ func TestCookieBridgeAttributes(t *testing.T) {
 	assert.Equal(t, []*http.Cookie{sid, &want}, d.pages[1].opts.Cookies)
 }
 
+func TestCookieBridgeHosts(t *testing.T) {
+	// a host only cookie's domain as Chrome has it, then as another browser might
+	for _, tt := range []struct {
+		url    string
+		domain string
+	}{
+		{
+			url:    "http://bücher.example/",
+			domain: "xn--bcher-kva.example",
+		},
+		{
+			url:    "http://[::1]:8080/",
+			domain: "[::1]",
+		},
+		{
+			url:    "http://www.example.com/",
+			domain: "WWW.Example.com",
+		},
+	} {
+		t.Run(tt.url+" "+tt.domain, func(t *testing.T) {
+			d := &fakeDriver{
+				cookies: []*http.Cookie{
+					{
+						Name:   "sid",
+						Value:  "1",
+						Domain: tt.domain,
+						Path:   "/",
+					},
+				},
+			}
+			p := New(d, nil)
+			defer p.Close()
+
+			resp, err := send(t.Context(), middlewares.MultiCookieJar(p), Render(newRequest().Url(tt.url+"start")))
+			require.NoError(t, err)
+			assert.Equal(t, []string{"sid=1; Path=/"}, resp.Header.Values("Set-Cookie"))
+		})
+	}
+}
+
 // newSyncPool returns a pool whose pages keep cookies like a browser, behind a cookie jar and mw. A
 // request with plain in its query goes to a site that sets the cookies in its query's set instead.
 func newSyncPool(t *testing.T, opts *Options, mw middlewaremanager.Middleware) (*fakeDriver, http.RoundTripper) {
@@ -2186,6 +2230,75 @@ func TestCookieSyncIDN(t *testing.T) {
 	require.NoError(t, err)
 	assert.Empty(t, d.pages[1].setCookies, "agreed on")
 	assert.Empty(t, resp.Header.Values("Set-Cookie"))
+}
+
+func TestCookieSyncHosts(t *testing.T) {
+	for _, u := range []string{
+		"http://my_host.bücher.example/",
+		"http://ab--cd.bücher.example/",
+		"http://[::1]:8080/",
+		"http://[::ffff:7f00:1]/",
+	} {
+		t.Run(u, func(t *testing.T) {
+			d, rt := newSyncPool(t, nil, nil)
+
+			plain(t, rt, "a", u, "sid=1; Path=/")
+
+			resp, err := send(t.Context(), rt, Steps().Click("set p=1; Path=/").Render(newRequest().Url(u+"start").CookieJar("a")))
+			require.NoError(t, err)
+			assert.Len(t, d.pages[0].setCookies, 1)
+			assert.Equal(t, []string{"p=1; Path=/"}, resp.Header.Values("Set-Cookie"))
+
+			resp, err = send(t.Context(), rt, Render(newRequest().Url(u+"start").CookieJar("a")))
+			require.NoError(t, err)
+			assert.Empty(t, d.pages[1].setCookies, "agreed on")
+			assert.Empty(t, resp.Header.Values("Set-Cookie"))
+		})
+	}
+}
+
+func TestKeyHost(t *testing.T) {
+	// as Chrome 159 has them in a cookie's domain
+	for raw, want := range map[string]string{
+		"https://WWW.Example.COM:8443/x": "www.example.com",
+		"http://bücher.example/":         "xn--bcher-kva.example",
+		"http://ｂücher.example/":         "xn--bcher-kva.example",
+		"http://faß.example/":            "xn--fa-hia.example",
+		"http://My_Host.example/":        "my_host.example",
+		"http://my_host.bücher.example/": "my_host.xn--bcher-kva.example",
+		"http://ab--cd.bücher.example/":  "ab--cd.xn--bcher-kva.example",
+		"http://-a.bücher.example/":      "-a.xn--bcher-kva.example",
+		"http://127.0.0.1/":              "127.0.0.1",
+		"http://[::1]:8080/":             "[::1]",
+		"http://[0:0:0:0:0:0:0:1]/":      "[::1]",
+		"http://[::FFFF:127.0.0.1]/":     "[::ffff:7f00:1]",
+	} {
+		u, err := url.Parse(raw)
+		require.NoError(t, err)
+		assert.Equal(t, want, keyHost(u), raw)
+	}
+}
+
+func TestKeyOf(t *testing.T) {
+	// another browser's forms of a cookie's domain key as Chrome's
+	for domain, want := range map[string]string{
+		".Example.COM":       ".example.com",
+		".Bücher.example":    ".xn--bcher-kva.example",
+		"Bücher.example":     "xn--bcher-kva.example",
+		"::1":                "[::1]",
+		"[0:0:0:0:0:0:0:1]":  "[::1]",
+		"::ffff:127.0.0.1":   "[::ffff:7f00:1]",
+		"[::ffff:127.0.0.1]": "[::ffff:7f00:1]",
+	} {
+		k := keyOf("example.com", &http.Cookie{
+			Name:   "sid",
+			Domain: domain,
+		})
+		assert.Equal(t, want, k.domain, domain)
+
+		_, err := url.Parse(k.url())
+		assert.NoError(t, err, domain)
+	}
 }
 
 func TestCookieSyncOwnOverDropped(t *testing.T) {
