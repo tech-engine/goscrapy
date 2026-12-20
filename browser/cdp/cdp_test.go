@@ -1234,6 +1234,11 @@ func TestCookieHost(t *testing.T) {
 		"http://My_Host.example/":        "my_host.example",
 		"http://my_host.bücher.example/": "my_host.xn--bcher-kva.example",
 		"http://faß.example/":            "xn--fa-hia.example",
+		"http://ab--cd.bücher.example/":  "ab--cd.xn--bcher-kva.example",
+		"http://-a.bücher.example/":      "-a.xn--bcher-kva.example",
+		"http://ｂücher.example/":         "xn--bcher-kva.example",
+		"http://[0:0:0:0:0:0:0:1]/":      "[::1]",
+		"http://[::FFFF:127.0.0.1]/":     "[::ffff:7f00:1]",
 	} {
 		u, err := url.Parse(raw)
 		require.NoError(t, err)
