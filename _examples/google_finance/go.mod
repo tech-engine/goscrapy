@@ -5,7 +5,7 @@ go 1.26.0
 replace github.com/tech-engine/goscrapy => ../../
 
 require (
-	github.com/tech-engine/goscrapy v1.10.1
+	github.com/tech-engine/goscrapy v1.11.0
 	github.com/tidwall/gjson v1.21.3
 )
 
