@@ -31,6 +31,9 @@ const (
 
 var errClosed = errors.New("browser: pool closed")
 
+// errBusy is acquire's for a retired shared browser that's still open, RoundTrip waits for it to close
+var errBusy = errors.New("browser: the retired browser is still open")
+
 // Options apply to every render, the DSN sets them with max_pages, page_timeout, retire_after, block,
 // max_sessions and session_idle
 type Options struct {
@@ -53,6 +56,8 @@ type Options struct {
 //
 // Requests with the same req.CookieJar and proxy share a session, a browser context whose cookies
 // and storage last between renders. Without a cookie jar each render gets a context of its own.
+// A SharedBackend renders them all in the browser's own context instead, where a cookie the browser
+// has wins over the one the jar loaded from its store and didn't change since, until they're synced once.
 type Pool struct {
 	driver Driver
 	opts   Options
@@ -65,6 +70,14 @@ type Pool struct {
 	sessionID int
 	// counts session uses, the clock can give two the same time
 	uses uint64
+	// the cookie jar of a shared browser, its first render binds it
+	jar   string
+	bound bool
+	// a shared browser's sync, the next one goes on with it
+	cookies *cookieSync
+	// a retired shared browser that's still open, the next one waits for it to close, they can't both
+	// hold its profile
+	closing *backend
 
 	rendered atomic.Uint64
 	failed   atomic.Uint64
@@ -78,6 +91,12 @@ type backend struct {
 	inflight int
 	retired  bool
 	sessions map[string]*session
+	// a shared browser's pages sync with it, it has no sessions
+	cookies *cookieSync
+	// closed once Close returned
+	done chan struct{}
+	// Close's, set before done is closed
+	closeErr error
 }
 
 // guarded by Pool.mu
@@ -231,20 +250,36 @@ func (p *Pool) RoundTrip(req *http.Request) (*http.Response, error) {
 	}
 	defer func() { <-p.slots }()
 
+	for {
+		resp, err := p.timed(req, body, s, block)
+
+		// and once a retired shared browser closed
+		if errors.Is(err, errBusy) {
+			if err := p.wait(req.Context()); err != nil {
+				return nil, err
+			}
+			continue
+		}
+
+		if err != nil {
+			p.failed.Add(1)
+			return nil, err
+		}
+
+		p.rendered.Add(1)
+		return resp, nil
+	}
+}
+
+// timed renders req in its page's time
+func (p *Pool) timed(req *http.Request, body []byte, s spec, block []string) (*http.Response, error) {
 	p.active.Add(1)
 	defer p.active.Add(-1)
 
 	ctx, cancel := context.WithTimeout(req.Context(), cmp.Or(s.Timeout, p.opts.PageTimeout))
 	defer cancel()
 
-	resp, err := p.render(ctx, req, body, s, block)
-	if err != nil {
-		p.failed.Add(1)
-		return nil, err
-	}
-
-	p.rendered.Add(1)
-	return resp, nil
+	return p.render(ctx, req, body, s, block)
 }
 
 func (p *Pool) render(ctx context.Context, req *http.Request, body []byte, s spec, block []string) (*http.Response, error) {
@@ -287,13 +322,18 @@ func (p *Pool) render(ctx context.Context, req *http.Request, body []byte, s spe
 
 	header := req.Header
 	var cookies *cookieSync
+	var had copies
 	if cs, ok := pd.(CookieSyncer); ok {
-		cookies = newCookieSync()
-		if sess != nil {
+		switch {
+		case sess != nil:
 			cookies = sess.cookies
+		case b.cookies != nil:
+			cookies = b.cookies
+		default:
+			cookies = newCookieSync()
 		}
 
-		if header, err = cookies.push(ctx, cs, req); err != nil {
+		if header, had, err = cookies.push(ctx, cs, req); err != nil {
 			return nil, err
 		}
 	}
@@ -312,6 +352,7 @@ func (p *Pool) render(ctx context.Context, req *http.Request, body []byte, s spe
 		res:     res,
 		doc:     doc,
 		cookies: cookies,
+		had:     &had,
 	}
 	for i, st := range s.Steps {
 		if err := st.run(page); err != nil {
@@ -441,7 +482,7 @@ func (p *Page) response(ctx context.Context, keep bool) (*http.Response, error) 
 // CookieSyncer, else all the page's
 func (p *Page) setCookies(keep bool) ([]*http.Cookie, error) {
 	if p.cookies != nil {
-		return p.cookies.pull(p.ctx, p.driver, p.driver.(CookieSyncer), p.req, keep)
+		return p.cookies.pull(p.ctx, p.driver, p.driver.(CookieSyncer), p.req, *p.had, keep)
 	}
 
 	cookies, err := p.driver.Cookies(p.ctx)
@@ -480,13 +521,23 @@ func (p *Page) document() (*Document, error) {
 }
 
 // acquire returns the backend, opened on first use, and the session of the jar and proxy, nil
-// without a jar. ended are the sessions closed to make room, for the caller to end.
+// without a jar or on a shared backend. ended are the sessions closed to make room, for the caller
+// to end.
 func (p *Pool) acquire(ctx context.Context, jar, proxy string) (_ *backend, _ *session, ended []string, _ error) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
 
+	if p.bound && jar != p.jar {
+		return nil, nil, nil, core.Permanent(fmt.Errorf("browser: the shared browser renders for cookie jar %q, use a downloader per jar", p.jar))
+	}
+
 	if p.closed {
 		return nil, nil, nil, core.Permanent(errClosed)
+	}
+
+	// they can't both hold its profile, the wait isn't the page's time
+	if p.backend == nil && p.closing != nil {
+		return nil, nil, nil, errBusy
 	}
 
 	// a failed open isn't kept, the next render tries again
@@ -495,10 +546,30 @@ func (p *Pool) acquire(ctx context.Context, jar, proxy string) (_ *backend, _ *s
 		if err != nil {
 			return nil, nil, nil, fmt.Errorf("browser: failed to open: %w", err)
 		}
-		p.backend = &backend{Backend: be, sessions: make(map[string]*session)}
+
+		p.backend = &backend{
+			Backend:  be,
+			sessions: make(map[string]*session),
+			done:     make(chan struct{}),
+		}
+
+		// the profile keeps what the one before agreed on with the jar
+		if sb, ok := be.(SharedBackend); ok && sb.Shared() {
+			if p.cookies == nil {
+				p.cookies = newCookieSync()
+				p.cookies.shared = true
+			}
+			p.backend.cookies = p.cookies
+		}
 	}
 
+	// the first render binds a shared browser to its jar
 	b := p.backend
+	if b.cookies != nil && !p.bound {
+		p.jar = jar
+		p.bound = true
+	}
+
 	b.pages++
 	b.inflight++
 
@@ -506,9 +577,12 @@ func (p *Pool) acquire(ctx context.Context, jar, proxy string) (_ *backend, _ *s
 	if p.opts.RetireAfter > 0 && b.pages >= p.opts.RetireAfter {
 		b.retired = true
 		p.backend = nil
+		if b.cookies != nil {
+			p.closing = b
+		}
 	}
 
-	if jar == "" {
+	if jar == "" || b.cookies != nil {
 		return b, nil, nil, nil
 	}
 
@@ -525,6 +599,24 @@ func (p *Pool) acquire(ctx context.Context, jar, proxy string) (_ *backend, _ *s
 	}
 	s.inflight++
 	return b, s, ended, nil
+}
+
+// wait waits for a retired shared browser to close
+func (p *Pool) wait(ctx context.Context) error {
+	p.mu.Lock()
+	closing := p.closing
+	p.mu.Unlock()
+
+	if closing == nil {
+		return nil
+	}
+
+	select {
+	case <-closing.done:
+		return nil
+	case <-ctx.Done():
+		return ctx.Err()
+	}
 }
 
 // evict drops the idle sessions unused for SessionIdle, then the least recently used idle ones
@@ -566,11 +658,30 @@ func (p *Pool) release(b *backend, s *session) {
 	p.mu.Unlock()
 
 	if done {
-		b.Close()
+		p.shut(b)
 	}
 }
 
-// Close closes the browser, a page still rendering closes it when done
+// shut closes a retired backend after its last page, then a shared one's successor can open
+func (p *Pool) shut(b *backend) error {
+	err := b.Close()
+	if b.cookies != nil {
+		b.cookies.restart(err == nil)
+	}
+
+	p.mu.Lock()
+	if p.closing == b {
+		p.closing = nil
+	}
+	p.mu.Unlock()
+
+	b.closeErr = err
+	close(b.done)
+	return err
+}
+
+// Close closes the browser, a page still rendering closes it when done. A shared browser's Close waits
+// for that, its profile is free and has its cookies once Close returned.
 func (p *Pool) Close() error {
 	p.mu.Lock()
 	p.closed = true
@@ -579,15 +690,25 @@ func (p *Pool) Close() error {
 	if b != nil {
 		b.retired = true
 		if b.inflight > 0 {
+			if b.cookies != nil {
+				p.closing = b
+			}
 			b = nil
 		}
 	}
+	wait := p.closing
 	p.mu.Unlock()
 
-	if b == nil {
+	if b != nil {
+		return p.shut(b)
+	}
+
+	if wait == nil {
 		return nil
 	}
-	return b.Close()
+
+	<-wait.done
+	return wait.closeErr
 }
 
 var _ downloader.IConcurrencyLimiter = (*Pool)(nil)
