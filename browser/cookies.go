@@ -281,11 +281,8 @@ func (s *cookieSync) pull(ctx context.Context, pd PageDriver, cs CookieSyncer, r
 				continue
 			}
 
-			// the copy the page changed counts, the first listed if it changed more
 			twice[k] = true
-			if old, ok := s.cookies[k]; ok && old.browser.equal(stampOf(current[i])) {
-				current[i] = c
-			}
+			current[i] = s.pick(k, current[i], c)
 		}
 	}
 	add(now)
@@ -425,6 +422,30 @@ func (s *cookieSync) pull(ctx context.Context, pd PageDriver, cs CookieSyncer, r
 		}
 	}
 	return cookies, nil
+}
+
+// pick is the copy of a cookie that counts when the context has two: the one the page changed, else the
+// one that expires later, as one set again with the same Max-Age does, else a partitioned one, Chrome
+// keeps one only when the site asks for it
+func (s *cookieSync) pick(k cookieKey, a, b *http.Cookie) *http.Cookie {
+	if old, ok := s.cookies[k]; ok {
+		switch {
+		case old.browser.equal(stampOf(a)):
+			return b
+		case old.browser.equal(stampOf(b)):
+			return a
+		}
+	}
+
+	switch {
+	case !a.Expires.IsZero() && b.Expires.After(a.Expires):
+		return b
+	case !b.Expires.IsZero() && a.Expires.After(b.Expires):
+		return a
+	case b.Partitioned && !a.Partitioned:
+		return b
+	}
+	return a
 }
 
 // keepOne sets cookies from req's page, so the context drops its other copies of them, and returns the

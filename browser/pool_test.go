@@ -2007,3 +2007,134 @@ func TestCookieSyncFailedRender(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, []string{"sid=1; Path=/"}, resp.Header.Values("Set-Cookie"))
 }
+
+func TestCookieSyncPick(t *testing.T) {
+	now := time.Now()
+	later := now.Add(time.Hour)
+
+	tests := []struct {
+		name string
+		// the agreed copy, nil for none
+		base *http.Cookie
+		a    *http.Cookie
+		b    *http.Cookie
+		want string
+	}{
+		{
+			name: "the page changed b",
+			base: &http.Cookie{
+				Value: "1",
+			},
+			a: &http.Cookie{
+				Value: "1",
+			},
+			b: &http.Cookie{
+				Value: "2",
+			},
+			want: "2",
+		},
+		{
+			name: "the page changed a",
+			base: &http.Cookie{
+				Value: "2",
+			},
+			a: &http.Cookie{
+				Value: "1",
+			},
+			b: &http.Cookie{
+				Value: "2",
+			},
+			want: "1",
+		},
+		{
+			name: "the page changed both, b expires later",
+			base: &http.Cookie{
+				Value: "0",
+			},
+			a: &http.Cookie{
+				Value:   "1",
+				Expires: now,
+			},
+			b: &http.Cookie{
+				Value:   "2",
+				Expires: later,
+			},
+			want: "2",
+		},
+		{
+			name: "a expires later",
+			a: &http.Cookie{
+				Value:   "1",
+				Expires: later,
+			},
+			b: &http.Cookie{
+				Value:       "2",
+				Expires:     now,
+				Partitioned: true,
+			},
+			want: "1",
+		},
+		{
+			name: "a session one, the partitioned",
+			a: &http.Cookie{
+				Value: "1",
+			},
+			b: &http.Cookie{
+				Value:       "2",
+				Expires:     later,
+				Partitioned: true,
+			},
+			want: "2",
+		},
+		{
+			name: "a partitioned session one and a persistent one, the partitioned",
+			a: &http.Cookie{
+				Value:       "1",
+				Partitioned: true,
+			},
+			b: &http.Cookie{
+				Value:   "2",
+				Expires: later,
+			},
+			want: "1",
+		},
+		{
+			name: "the same expiry, the partitioned",
+			a: &http.Cookie{
+				Value:       "1",
+				Expires:     now,
+				Partitioned: true,
+			},
+			b: &http.Cookie{
+				Value:   "2",
+				Expires: now,
+			},
+			want: "1",
+		},
+		{
+			name: "alike, the first",
+			a: &http.Cookie{
+				Value: "1",
+			},
+			b: &http.Cookie{
+				Value: "2",
+			},
+			want: "1",
+		},
+	}
+	for _, tt := range tests {
+		k := cookieKey{
+			domain: "example.com",
+			path:   "/",
+			name:   "sid",
+		}
+
+		s := newCookieSync()
+		if tt.base != nil {
+			s.cookies[k] = synced{
+				browser: stampOf(tt.base),
+			}
+		}
+		assert.Equal(t, tt.want, s.pick(k, tt.a, tt.b).Value, tt.name)
+	}
+}
