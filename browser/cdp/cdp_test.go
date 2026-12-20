@@ -47,6 +47,34 @@ func TestConformance(t *testing.T) {
 
 // the suite connects with cdp+ws to a browser started with a debugging port
 func TestConformanceRemote(t *testing.T) {
+	addr, _ := remoteBrowser(t)
+
+	// the bare address, so the driver finds the browser through /json/version
+	browsertest.Run(t, "cdp+ws://"+addr)
+}
+
+// closing a remote browser closes the tab, the browser stays open
+func TestRemoteClose(t *testing.T) {
+	addr, ctx := remoteBrowser(t)
+
+	d, err := newRemote(&url.URL{
+		Scheme: "cdp+ws",
+		Host:   addr,
+	})
+	require.NoError(t, err)
+
+	b, err := d.Open(t.Context())
+	require.NoError(t, err)
+	require.NoError(t, b.Close())
+
+	_, err = chromedp.Run(ctx, chromedp.Title())
+	assert.NoError(t, err)
+}
+
+// remoteBrowser starts a browser with a debugging port, and returns its host and port, and its context
+func remoteBrowser(t *testing.T) (string, context.Context) {
+	t.Helper()
+
 	// the address chrome prints, a profile dir to read it from can still be written to as the cleanup removes it
 	var addr string
 	dial := func(ctx context.Context, wsURL string) (chromedp.Transport, error) {
@@ -69,9 +97,7 @@ func TestConformanceRemote(t *testing.T) {
 
 	u, err := url.Parse(addr)
 	require.NoError(t, err)
-
-	// the bare address, so the driver finds the browser through /json/version
-	browsertest.Run(t, "cdp+ws://"+u.Host)
+	return u.Host, ctx
 }
 
 func TestSandboxOff(t *testing.T) {
@@ -89,6 +115,27 @@ func TestSandboxOff(t *testing.T) {
 	res, err := cdproto.Call(t.Context(), chromedp.FromContext(b.(*backend).ctx).Browser, cdpbrowser.GetBrowserCommandLine, cdproto.Empty{})
 	require.NoError(t, err)
 	assert.Contains(t, res.Arguments, "--no-sandbox")
+}
+
+// a browser that died didn't close cleanly
+func TestCloseDied(t *testing.T) {
+	d, err := newLocal(&url.URL{
+		Scheme: "cdp",
+		Host:   "local",
+	})
+	require.NoError(t, err)
+
+	b, err := d.Open(t.Context())
+	if core.IsPermanent(err) {
+		t.Skipf("no browser: %v", err)
+	}
+	require.NoError(t, err)
+
+	require.NoError(t, chromedp.FromContext(b.(*backend).ctx).Browser.Process().Kill())
+
+	err = b.Close()
+	assert.Error(t, err)
+	assert.Equal(t, err, b.Close())
 }
 
 // a cross-site iframe runs in a process of its own, so the page never sees its document finish

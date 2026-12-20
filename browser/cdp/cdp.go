@@ -68,6 +68,9 @@ var forbiddenMethods = []string{"CONNECT", "TRACE", "TRACK"}
 // Fetch takes ? as any one character and \ as an escape, a glob only *
 var globEscaper = strings.NewReplacer(`\`, `\\`, `?`, `\?`)
 
+// how long Close waits for Chrome to close and write its profile before it kills it
+const closeTimeout = 10 * time.Second
+
 type driver struct {
 	// a remote browser's address, empty for a local one
 	addr string
@@ -142,6 +145,7 @@ func (d *driver) Open(ctx context.Context) (browser.Backend, error) {
 		},
 		sessions: make(map[string]cdproto.BrowserContextID),
 	}
+	b.close = sync.OnceValue(b.shutdown)
 
 	if err := start(ctx, browserCtx); err != nil {
 		b.cancel()
@@ -170,6 +174,8 @@ func start(ctx, cctx context.Context, actions ...chromedp.Action[chromedp.Void])
 type backend struct {
 	ctx    context.Context
 	cancel func()
+	// shutdown once, later calls get its error
+	close func() error
 
 	mu sync.Mutex
 	// browser contexts of the pool's sessions
@@ -261,8 +267,26 @@ func (b *backend) EndSession(ctx context.Context, session string) error {
 	return err
 }
 
+// Close closes Chrome gracefully, so it writes its profile, and kills it when that takes too long.
+// A remote browser stays open.
 func (b *backend) Close() error {
-	b.cancel()
+	return b.close()
+}
+
+func (b *backend) shutdown() error {
+	defer b.cancel()
+
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(b.ctx), closeTimeout)
+	defer cancel()
+
+	err := chromedp.Cancel(ctx)
+	if ctx.Err() != nil {
+		return fmt.Errorf("cdp: the browser didn't close in %v, it was killed", closeTimeout)
+	}
+
+	if err != nil {
+		return fmt.Errorf("cdp: close: %w", err)
+	}
 	return nil
 }
 
