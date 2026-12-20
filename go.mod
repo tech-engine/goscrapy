@@ -7,7 +7,7 @@ require (
 	charm.land/lipgloss/v2 v2.1.1
 	firebase.google.com/go/v4 v4.23.0
 	github.com/charmbracelet/x/ansi v0.12.1
-	github.com/gocarina/gocsv v0.0.0-20261219203830-43ceab00660c
+	github.com/gocarina/gocsv v0.0.0-20261219210347-8a613ccddcce
 	github.com/spf13/cobra v1.10.2
 	github.com/stretchr/testify v1.12.1
 	github.com/tidwall/gjson v1.21.3
