@@ -85,7 +85,7 @@ Instead of manually orchestrating retries, cookie isolation, or database handoff
 - 🥷 **TLS Fingerprints** - Send requests as Chrome, Firefox, Safari or Edge with the AzureTLS downloader
 - 🔁 **Smart Retry** - Automatic retries with exponential back-off on failures
 - 🧹 **Duplicate Filtering** - Requests already seen are dropped before they take a worker
-- 🍪 **Cookie Management** - A cookie jar per session, e.g. one per account
+- 🍪 **Cookie Management** - A cookie jar per session, e.g. one per account, saved between runs if you like
 - 🗄️ **Distributed** - Share a crawl across processes with a task queue, e.g. on Redis
 - 📦 **Built-in Pipelines** - Export to CSV, JSON, MongoDB, Google Sheets, and Firebase out of the box
 - 📡 **Signal-Driven** - Typed hooks for engine, spider, request and item events
@@ -393,9 +393,9 @@ func (s *Spider) parse(ctx context.Context, resp core.IResponseReader) {
 
 Steps run in order: `WaitFor`, `WaitReady`, `WaitIdle`, `Sleep`, `Click`, `ClickIfVisible`, `Type`, `Press`, `ScrollDown`, `Eval`, `Screenshot` and `Run`. `InitScript`, `Capture`, `Block`, `BlockURL` and `Timeout` cover the whole render. A spec is a value, so it's safe to share and extend, e.g. `quotesPage.Click("#more")`.
 
-When a page needs some logic, `Run` drives it from Go, and a script that's a spider method can `Yield` and `Parse` as it goes, while the page is still open. Requests with the same `CookieJar` and proxy share a browser session, so a login done in the browser carries over, and a request renders with its method and body, e.g. a POST. The browser can be a local one, one started with `--remote-debugging-port` or a hosted one, and renders run on workers of their own, so other requests don't wait behind them.
+When a page needs some logic, `Run` drives it from Go, and a script that's a spider method can `Yield` and `Parse` as it goes, while the page is still open. Requests with the same `CookieJar` and proxy share a browser session, so a login done in the browser carries over, a browser profile keeps it between runs, and a request renders with its method and body, e.g. a POST. The browser can be a local one, one started with `--remote-debugging-port` or a hosted one, and renders run on workers of their own, so other requests don't wait behind them.
 
-See the [browser docs](https://goscrapy.com/downloaders/browser) for scripts, sessions and the DSN options, and the [JS Rendering example](./_examples/js_rendering).
+See the [browser docs](https://goscrapy.com/downloaders/browser) for scripts, sessions, profiles and the DSN options, and the [JS Rendering example](./_examples/js_rendering).
 
 ## Captcha Solving
 
