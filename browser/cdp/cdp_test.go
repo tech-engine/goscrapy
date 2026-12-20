@@ -123,7 +123,7 @@ func TestSandboxOff(t *testing.T) {
 
 // a profile keeps its cookies between runs, the next run's jar gets them from it
 func TestProfile(t *testing.T) {
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	srv := browsertest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Path == "/login" {
 			w.Header().Add("Set-Cookie", "sid=v1; Path=/; Max-Age=3600")
 			w.Header().Add("Set-Cookie", "tmp=1; Path=/")
@@ -252,7 +252,7 @@ func TestProfile(t *testing.T) {
 
 // a retired browser closes before the next one takes its profile
 func TestProfileRetire(t *testing.T) {
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	srv := browsertest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "text/html; charset=utf-8")
 		fmt.Fprint(w, "<p>ok</p>")
 	}))
@@ -289,7 +289,7 @@ func TestProfileRetire(t *testing.T) {
 // a page without req.Proxy goes through the browser's proxy, which gets its credentials
 func TestProxy(t *testing.T) {
 	const auth = "user:s3cret"
-	proxy := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	proxy := browsertest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.Header.Get("Proxy-Authorization") != "Basic "+base64.StdEncoding.EncodeToString([]byte(auth)) {
 			w.Header().Set("Proxy-Authenticate", `Basic realm="cdp"`)
 			w.WriteHeader(http.StatusProxyAuthRequired)
@@ -420,7 +420,7 @@ func TestCloseDied(t *testing.T) {
 // a cross-site iframe runs in a process of its own, so the page never sees its document finish
 func TestWaitIdleCrossSiteFrame(t *testing.T) {
 	var srv *httptest.Server
-	srv = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	srv = browsertest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "text/html; charset=utf-8")
 		if r.URL.Path == "/frame" {
 			fmt.Fprint(w, "<p>frame</p>")
@@ -460,7 +460,7 @@ func TestWaitIdleCrossSiteFrame(t *testing.T) {
 // header they went in host only, next to Chrome's domain one, and the login went twice.
 func TestJarCookies(t *testing.T) {
 	big := strings.Repeat("x", 5000)
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	srv := browsertest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.Path {
 		case "/login":
 			w.Header().Add("Set-Cookie", "sid=v1; Domain=app.localhost; Path=/; Max-Age=3600; HttpOnly; SameSite=Lax")
@@ -1068,7 +1068,7 @@ func TestSentTo(t *testing.T) {
 // a site's partitioned cookie is found with the page on another site, a copy the browser refuses
 // doesn't take its place and a page of another subdomain deletes it
 func TestPartitionedCookies(t *testing.T) {
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	srv := browsertest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		fmt.Fprint(w, "<p>page</p>")
 	}))
 	defer srv.Close()

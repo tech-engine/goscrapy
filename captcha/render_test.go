@@ -14,6 +14,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"github.com/tech-engine/goscrapy/browser"
+	"github.com/tech-engine/goscrapy/browser/browsertest"
 	_ "github.com/tech-engine/goscrapy/browser/cdp"
 	"github.com/tech-engine/goscrapy/pkg/core"
 	"github.com/tech-engine/goscrapy/pkg/executor"
@@ -396,7 +397,7 @@ func newRenderer(t *testing.T) *renderer {
 
 	r := &renderer{
 		exec: exec,
-		srv:  httptest.NewServer(http.HandlerFunc(serve)),
+		srv:  browsertest.NewServer(http.HandlerFunc(serve)),
 	}
 	t.Cleanup(r.srv.Close)
 
