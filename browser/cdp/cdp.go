@@ -6,12 +6,19 @@
 //
 //	DOWNLOADER_BROWSER=cdp://local
 //	DOWNLOADER_BROWSER=cdp://local?headless=false&exec_path=/usr/bin/chromium
+//	DOWNLOADER_BROWSER=cdp://local?user_data_dir=/profiles/acc1&proxy=http://host:8080
 //	DOWNLOADER_BROWSER=cdp+ws://127.0.0.1:9222
 //	DOWNLOADER_BROWSER=cdp+wss://host/path?token=XXX
 //
 // cdp://local launches Chrome, or Edge on Windows when Chrome isn't installed. sandbox=false turns
 // Chrome's sandbox off, which it can't start as root, e.g. in a container. cdp+ws and cdp+wss
 // connect to a running browser, with the query the browser package doesn't use.
+//
+// user_data_dir keeps Chrome's profile there between runs, its cookies, local storage and the rest,
+// profile picks one inside it, Default when unset. Pages then render in the profile, not in contexts
+// of their own, see browser.SharedBackend. Chrome doesn't debug its default dir, so it's a dir of its
+// own. proxy is the browser's proxy, url-encoded, it may have user:pass. Pages without req.Proxy use
+// it, a shared browser's can't use another.
 package cdp
 
 import (
@@ -65,13 +72,23 @@ var resourceTypes = map[string]network.ResourceType{
 // Chrome fails these whatever their case, as fetch does
 var forbiddenMethods = []string{"CONNECT", "TRACE", "TRACK"}
 
+// the proxy schemes Chrome takes
+var proxySchemes = []string{"http", "https", "socks4", "socks5"}
+
 // Fetch takes ? as any one character and \ as an escape, a glob only *
 var globEscaper = strings.NewReplacer(`\`, `\\`, `?`, `\?`)
+
+// how long Close waits for Chrome to close and write its profile before it kills it
+const closeTimeout = 10 * time.Second
 
 type driver struct {
 	// a remote browser's address, empty for a local one
 	addr string
 	opts []chromedp.ExecAllocatorOption
+	// the browser's proxy, it may hold user:pass
+	proxy string
+	// pages render in the browser's own context, a user data dir's
+	shared bool
 }
 
 func newLocal(dsn *url.URL) (browser.Driver, error) {
@@ -85,6 +102,7 @@ func newLocal(dsn *url.URL) (browser.Driver, error) {
 	}
 
 	d := &driver{opts: slices.Clone(chromedp.DefaultExecAllocatorOptions[:])}
+	var dir, profile string
 	for key, values := range query {
 		value := values[len(values)-1]
 		switch key {
@@ -106,9 +124,39 @@ func newLocal(dsn *url.URL) (browser.Driver, error) {
 			if !sandbox {
 				d.opts = append(d.opts, chromedp.NoSandbox)
 			}
+		case "user_data_dir":
+			if dir = value; dir == "" {
+				return nil, errors.New("cdp: empty user_data_dir")
+			}
+		case "profile":
+			if profile = value; profile == "" {
+				return nil, errors.New("cdp: empty profile")
+			}
+		case "proxy":
+			proxy, err := url.Parse(value)
+			if err != nil || proxy.Host == "" || !slices.Contains(proxySchemes, proxy.Scheme) {
+				// the error would show the password
+				return nil, errors.New("cdp: invalid proxy url")
+			}
+			d.proxy = value
+
+			// without user:pass, pages answer its auth
+			d.opts = append(d.opts, chromedp.ProxyServer(proxy.Scheme+"://"+proxy.Host))
 		default:
 			return nil, fmt.Errorf("cdp: unknown option %q", key)
 		}
+	}
+
+	if dir != "" {
+		d.opts = append(d.opts, chromedp.UserDataDir(dir))
+		d.shared = true
+	}
+
+	if profile != "" {
+		if dir == "" {
+			return nil, errors.New("cdp: profile needs user_data_dir")
+		}
+		d.opts = append(d.opts, chromedp.Flag("profile-directory", profile))
 	}
 	return d, nil
 }
@@ -140,14 +188,27 @@ func (d *driver) Open(ctx context.Context) (browser.Backend, error) {
 			browserCancel()
 			allocCancel()
 		},
+		proxy:    d.proxy,
+		shared:   d.shared,
 		sessions: make(map[string]cdproto.BrowserContextID),
 	}
+	b.close = sync.OnceValue(b.shutdown)
 
 	if err := start(ctx, browserCtx); err != nil {
 		b.cancel()
 		// no browser to launch, retrying won't find one
 		if errors.Is(err, exec.ErrNotFound) || errors.Is(err, fs.ErrNotExist) {
 			return nil, core.Permanent(err)
+		}
+
+		// Chrome quits when another one has the dir, and isn't debugged on its default dir
+		if d.shared && ctx.Err() == nil {
+			err = fmt.Errorf("cdp: the browser didn't start, its user data dir may be in use by another Chrome, or be Chrome's default dir: %w", err)
+
+			// a slow start may pass
+			if !errors.Is(err, chromedp.ErrStartTimeout) {
+				return nil, core.Permanent(err)
+			}
 		}
 		return nil, err
 	}
@@ -170,6 +231,11 @@ func start(ctx, cctx context.Context, actions ...chromedp.Action[chromedp.Void])
 type backend struct {
 	ctx    context.Context
 	cancel func()
+	// shutdown once, later calls get its error
+	close func() error
+	// the browser's proxy, it may hold user:pass
+	proxy  string
+	shared bool
 
 	mu sync.Mutex
 	// browser contexts of the pool's sessions
@@ -177,7 +243,12 @@ type backend struct {
 }
 
 func (b *backend) NewPage(ctx context.Context, opts browser.PageOptions) (browser.PageDriver, error) {
-	proxy, err := url.Parse(opts.Proxy)
+	if b.shared && opts.Proxy != "" && opts.Proxy != b.proxy {
+		return nil, core.Permanent(errors.New("cdp: a shared browser's pages use its proxy, req.Proxy can't change it"))
+	}
+
+	// a page without req.Proxy has the browser's
+	proxy, err := url.Parse(cmp.Or(opts.Proxy, b.proxy))
 	if err != nil {
 		// the error would show the password
 		return nil, core.Permanent(errors.New("cdp: invalid proxy url"))
@@ -204,19 +275,22 @@ func (b *backend) NewPage(ctx context.Context, opts browser.PageOptions) (browse
 		server = proxy.String()
 	}
 
-	var copt chromedp.ContextOption
-	if opts.Session != "" {
+	var copts []chromedp.ContextOption
+	switch {
+	case b.shared:
+		// a tab in the browser's own context
+	case opts.Session != "":
 		id, err := b.session(ctx, opts.Session, server)
 		if err != nil {
 			return nil, err
 		}
-		copt = chromedp.WithExistingBrowserContext(id)
-	} else {
-		copt = chromedp.WithNewBrowserContext(func(params *target.CreateBrowserContextParams) {
+		copts = append(copts, chromedp.WithExistingBrowserContext(id))
+	default:
+		copts = append(copts, chromedp.WithNewBrowserContext(func(params *target.CreateBrowserContextParams) {
 			params.ProxyServer = server
-		})
+		}))
 	}
-	p.ctx, p.cancel = chromedp.NewContext(b.ctx, copt)
+	p.ctx, p.cancel = chromedp.NewContext(b.ctx, copts...)
 
 	if err := start(ctx, p.ctx, chromedp.Func(p.setup)); err != nil {
 		p.cancel()
@@ -261,8 +335,31 @@ func (b *backend) EndSession(ctx context.Context, session string) error {
 	return err
 }
 
+// Shared reports whether pages render in the browser's own context, with user_data_dir
+func (b *backend) Shared() bool {
+	return b.shared
+}
+
+// Close closes Chrome gracefully, so it writes its profile, and kills it when that takes too long.
+// A remote browser stays open.
 func (b *backend) Close() error {
-	b.cancel()
+	return b.close()
+}
+
+func (b *backend) shutdown() error {
+	defer b.cancel()
+
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(b.ctx), closeTimeout)
+	defer cancel()
+
+	err := chromedp.Cancel(ctx)
+	if ctx.Err() != nil {
+		return fmt.Errorf("cdp: the browser didn't close in %v, it was killed", closeTimeout)
+	}
+
+	if err != nil {
+		return fmt.Errorf("cdp: close: %w", err)
+	}
 	return nil
 }
 
@@ -1170,6 +1267,7 @@ func httpHeader(h network.Headers) http.Header {
 }
 
 var (
+	_ browser.SharedBackend   = (*backend)(nil)
 	_ browser.InitScripter    = (*page)(nil)
 	_ browser.URLBlocker      = (*page)(nil)
 	_ browser.DocumentTracker = (*page)(nil)

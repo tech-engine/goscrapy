@@ -2,6 +2,7 @@ package cdp
 
 import (
 	"context"
+	"encoding/base64"
 	"errors"
 	"fmt"
 	"html"
@@ -10,10 +11,13 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"os"
 	"os/exec"
+	"path/filepath"
 	"regexp"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -47,6 +51,34 @@ func TestConformance(t *testing.T) {
 
 // the suite connects with cdp+ws to a browser started with a debugging port
 func TestConformanceRemote(t *testing.T) {
+	addr, _ := remoteBrowser(t)
+
+	// the bare address, so the driver finds the browser through /json/version
+	browsertest.Run(t, "cdp+ws://"+addr)
+}
+
+// closing a remote browser closes the tab, the browser stays open
+func TestRemoteClose(t *testing.T) {
+	addr, ctx := remoteBrowser(t)
+
+	d, err := newRemote(&url.URL{
+		Scheme: "cdp+ws",
+		Host:   addr,
+	})
+	require.NoError(t, err)
+
+	b, err := d.Open(t.Context())
+	require.NoError(t, err)
+	require.NoError(t, b.Close())
+
+	_, err = chromedp.Run(ctx, chromedp.Title())
+	assert.NoError(t, err)
+}
+
+// remoteBrowser starts a browser with a debugging port, and returns its host and port, and its context
+func remoteBrowser(t *testing.T) (string, context.Context) {
+	t.Helper()
+
 	// the address chrome prints, a profile dir to read it from can still be written to as the cleanup removes it
 	var addr string
 	dial := func(ctx context.Context, wsURL string) (chromedp.Transport, error) {
@@ -69,9 +101,7 @@ func TestConformanceRemote(t *testing.T) {
 
 	u, err := url.Parse(addr)
 	require.NoError(t, err)
-
-	// the bare address, so the driver finds the browser through /json/version
-	browsertest.Run(t, "cdp+ws://"+u.Host)
+	return u.Host, ctx
 }
 
 func TestSandboxOff(t *testing.T) {
@@ -89,6 +119,302 @@ func TestSandboxOff(t *testing.T) {
 	res, err := cdproto.Call(t.Context(), chromedp.FromContext(b.(*backend).ctx).Browser, cdpbrowser.GetBrowserCommandLine, cdproto.Empty{})
 	require.NoError(t, err)
 	assert.Contains(t, res.Arguments, "--no-sandbox")
+}
+
+// a profile keeps its cookies between runs, the next run's jar gets them from it
+func TestProfile(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/login" {
+			w.Header().Add("Set-Cookie", "sid=v1; Path=/; Max-Age=3600")
+			w.Header().Add("Set-Cookie", "tmp=1; Path=/")
+		}
+
+		w.Header().Set("Content-Type", "text/html; charset=utf-8")
+		fmt.Fprintf(w, `<p id="cookie">%s</p>`, html.EscapeString(r.Header.Get("Cookie")))
+	}))
+	defer srv.Close()
+
+	d, err := newLocal(&url.URL{
+		Scheme: "cdp",
+		Host:   "local",
+	})
+	require.NoError(t, err)
+
+	b, err := d.Open(t.Context())
+	if core.IsPermanent(err) {
+		t.Skipf("no browser: %v", err)
+	}
+	require.NoError(t, err)
+	require.NoError(t, b.Close())
+
+	dir := t.TempDir()
+	dsn := "cdp://local?profile=P1&user_data_dir=" + url.QueryEscape(dir)
+	echo := regexp.MustCompile(`<p id="cookie">(.*?)</p>`)
+
+	// newJar returns a jar around the pool, got sends u through it, rendered or not, and returns the
+	// cookies the server got, sorted
+	type plainKey struct{}
+	newJar := func(pool http.RoundTripper) http.RoundTripper {
+		return middlewares.MultiCookieJar(middlewaremanager.MiddlewareFunc(func(req *http.Request) (*http.Response, error) {
+			if req.Context().Value(plainKey{}) != nil {
+				return http.DefaultTransport.RoundTrip(req)
+			}
+			return pool.RoundTrip(req)
+		}))
+	}
+
+	got := func(jar http.RoundTripper, rendered bool, path string) ([]string, error) {
+		ctx := core.InjectCtxValue(t.Context(), "GOSCookieJarKey", "cdp-profile")
+		if !rendered {
+			ctx = context.WithValue(ctx, plainKey{}, true)
+		}
+
+		req, err := http.NewRequestWithContext(ctx, http.MethodGet, srv.URL+path, nil)
+		if err != nil {
+			return nil, err
+		}
+
+		resp, err := jar.RoundTrip(req)
+		if err != nil {
+			return nil, err
+		}
+		defer resp.Body.Close()
+
+		body, err := io.ReadAll(resp.Body)
+		if err != nil {
+			return nil, err
+		}
+
+		m := echo.FindSubmatch(body)
+		if m == nil {
+			return nil, fmt.Errorf("no cookies in %s", body)
+		}
+
+		var cookies []string
+		if header := html.UnescapeString(string(m[1])); header != "" {
+			cookies = strings.Split(header, "; ")
+		}
+		slices.Sort(cookies)
+		return cookies, nil
+	}
+
+	pool, err := browser.Open(dsn)
+	require.NoError(t, err)
+	jar := newJar(pool)
+
+	_, err = got(jar, true, "/login")
+	require.NoError(t, err)
+
+	cookies, err := got(jar, true, "/page")
+	require.NoError(t, err)
+	assert.Equal(t, []string{"sid=v1", "tmp=1"}, cookies)
+
+	// a clean close, Chrome wrote the profile
+	require.NoError(t, pool.Close())
+
+	_, err = os.Stat(filepath.Join(dir, "P1"))
+	assert.NoError(t, err)
+
+	// the next run's jar starts empty, the session cookie went with the browser
+	pool, err = browser.Open(dsn)
+	require.NoError(t, err)
+	defer pool.Close()
+	jar = newJar(pool)
+
+	cookies, err = got(jar, true, "/page")
+	require.NoError(t, err)
+	assert.Equal(t, []string{"sid=v1"}, cookies)
+
+	cookies, err = got(jar, false, "/page")
+	require.NoError(t, err)
+	assert.Equal(t, []string{"sid=v1"}, cookies)
+
+	// renders at once share the profile
+	var wg sync.WaitGroup
+	for range 4 {
+		wg.Go(func() {
+			cookies, err := got(jar, true, "/page")
+			assert.NoError(t, err)
+			assert.Equal(t, []string{"sid=v1"}, cookies)
+		})
+	}
+	wg.Wait()
+
+	// another browser can't have the dir meanwhile
+	other, err := browser.Open(dsn)
+	require.NoError(t, err)
+	defer other.Close()
+
+	_, err = got(newJar(other), true, "/page")
+	assert.True(t, core.IsPermanent(err), "%v", err)
+	assert.ErrorContains(t, err, "user data dir may be in use")
+}
+
+// a retired browser closes before the next one takes its profile
+func TestProfileRetire(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "text/html; charset=utf-8")
+		fmt.Fprint(w, "<p>ok</p>")
+	}))
+	defer srv.Close()
+
+	d, err := newLocal(&url.URL{
+		Scheme: "cdp",
+		Host:   "local",
+	})
+	require.NoError(t, err)
+
+	b, err := d.Open(t.Context())
+	if core.IsPermanent(err) {
+		t.Skipf("no browser: %v", err)
+	}
+	require.NoError(t, err)
+	require.NoError(t, b.Close())
+
+	pool, err := browser.Open("cdp://local?retire_after=1&user_data_dir=" + url.QueryEscape(t.TempDir()))
+	require.NoError(t, err)
+
+	for range 3 {
+		req, err := http.NewRequestWithContext(t.Context(), http.MethodGet, srv.URL, nil)
+		require.NoError(t, err)
+
+		resp, err := pool.RoundTrip(req)
+		require.NoError(t, err)
+		resp.Body.Close()
+	}
+
+	assert.NoError(t, pool.Close())
+}
+
+// a page without req.Proxy goes through the browser's proxy, which gets its credentials
+func TestProxy(t *testing.T) {
+	const auth = "user:s3cret"
+	proxy := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Header.Get("Proxy-Authorization") != "Basic "+base64.StdEncoding.EncodeToString([]byte(auth)) {
+			w.Header().Set("Proxy-Authenticate", `Basic realm="cdp"`)
+			w.WriteHeader(http.StatusProxyAuthRequired)
+			return
+		}
+
+		w.Header().Set("Content-Type", "text/html; charset=utf-8")
+		fmt.Fprintf(w, "<p>%s</p>", html.EscapeString(r.URL.String()))
+	}))
+	defer proxy.Close()
+
+	tests := []struct {
+		name  string
+		query string
+		opts  browser.PageOptions
+	}{
+		{
+			name: "own context",
+		},
+		{
+			name: "session",
+			opts: browser.PageOptions{
+				Session: "s",
+			},
+		},
+		{
+			name:  "shared",
+			query: "&user_data_dir=" + url.QueryEscape(t.TempDir()),
+		},
+		{
+			name:  "shared with the browser's",
+			query: "&user_data_dir=" + url.QueryEscape(t.TempDir()),
+			opts: browser.PageOptions{
+				Proxy: "http://" + auth + "@" + proxy.Listener.Addr().String(),
+			},
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			raw := "proxy=" + url.QueryEscape("http://"+auth+"@"+proxy.Listener.Addr().String()) + tt.query
+			d, err := newLocal(&url.URL{
+				Scheme:   "cdp",
+				Host:     "local",
+				RawQuery: raw,
+			})
+			require.NoError(t, err)
+
+			b, err := d.Open(t.Context())
+			if errors.Is(err, exec.ErrNotFound) {
+				t.Skipf("no browser: %v", err)
+			}
+			require.NoError(t, err)
+			defer b.Close()
+
+			// the credentials stay out of Chrome's command line
+			res, err := cdproto.Call(t.Context(), chromedp.FromContext(b.(*backend).ctx).Browser, cdpbrowser.GetBrowserCommandLine, cdproto.Empty{})
+			require.NoError(t, err)
+			assert.Contains(t, res.Arguments, "--proxy-server=http://"+proxy.Listener.Addr().String())
+			for _, arg := range res.Arguments {
+				assert.NotContains(t, arg, "s3cret")
+			}
+
+			p, err := b.NewPage(t.Context(), tt.opts)
+			require.NoError(t, err)
+			defer p.Close()
+
+			// fixture.test only loads through the proxy
+			doc, err := p.Navigate(t.Context(), http.MethodGet, "http://fixture.test/page", nil, nil)
+			require.NoError(t, err)
+			assert.Equal(t, http.StatusOK, doc.Status)
+
+			body, err := p.HTML(t.Context())
+			require.NoError(t, err)
+			assert.Contains(t, string(body), "http://fixture.test/page")
+		})
+	}
+}
+
+func TestShared(t *testing.T) {
+	d, err := newLocal(&url.URL{
+		Scheme:   "cdp",
+		Host:     "local",
+		RawQuery: "user_data_dir=" + url.QueryEscape(t.TempDir()),
+	})
+	require.NoError(t, err)
+
+	b, err := d.Open(t.Context())
+	if errors.Is(err, exec.ErrNotFound) {
+		t.Skipf("no browser: %v", err)
+	}
+	require.NoError(t, err)
+	defer b.Close()
+
+	assert.True(t, b.(browser.SharedBackend).Shared())
+
+	// a proxy of its own would need a context of its own
+	_, err = b.NewPage(t.Context(), browser.PageOptions{
+		Proxy: "http://user:secret@127.0.0.1:1",
+	})
+	assert.True(t, core.IsPermanent(err), "%v", err)
+	assert.NotContains(t, err.Error(), "secret")
+}
+
+// a browser that died didn't close cleanly
+func TestCloseDied(t *testing.T) {
+	d, err := newLocal(&url.URL{
+		Scheme: "cdp",
+		Host:   "local",
+	})
+	require.NoError(t, err)
+
+	b, err := d.Open(t.Context())
+	if core.IsPermanent(err) {
+		t.Skipf("no browser: %v", err)
+	}
+	require.NoError(t, err)
+
+	assert.False(t, b.(browser.SharedBackend).Shared())
+
+	require.NoError(t, chromedp.FromContext(b.(*backend).ctx).Browser.Process().Kill())
+
+	err = b.Close()
+	assert.Error(t, err)
+	assert.Equal(t, err, b.Close())
 }
 
 // a cross-site iframe runs in a process of its own, so the page never sees its document finish
@@ -948,7 +1274,14 @@ func TestDSN(t *testing.T) {
 	for dsn, msg := range map[string]string{
 		"cdp://local?headless=maybe": "cdp: invalid headless",
 		"cdp://local?sandbox=maybe":  "cdp: invalid sandbox",
-		"cdp://local?profile=x":      `cdp: unknown option "profile"`,
+		"cdp://local?profile=x":      "cdp: profile needs user_data_dir",
+		"cdp://local?user_data_dir=": "cdp: empty user_data_dir",
+		"cdp://local?profile=":       "cdp: empty profile",
+		"cdp://local?proxy=h:8080":   "cdp: invalid proxy url",
+		"cdp://local?proxy=//h:8080": "cdp: invalid proxy url",
+		"cdp://local?proxy=ftp://h":  "cdp: invalid proxy url",
+		"cdp://local?proxy=":         "cdp: invalid proxy url",
+		"cdp://local?nope=1":         `cdp: unknown option "nope"`,
 		"cdp://chrome":               "cdp: a local browser is cdp://local",
 		"cdp:local":                  "cdp: a local browser is cdp://local",
 		"cdp+ws://":                  "cdp: the dsn has no host",
@@ -956,4 +1289,18 @@ func TestDSN(t *testing.T) {
 		_, err := browser.Open(dsn)
 		assert.ErrorContains(t, err, msg, dsn)
 	}
+
+	// the error would show the password
+	_, err = browser.Open("cdp://local?proxy=" + url.QueryEscape("http://user:secret@[::1"))
+	assert.ErrorContains(t, err, "cdp: invalid proxy url")
+	assert.NotContains(t, err.Error(), "secret")
+
+	d, err = newLocal(&url.URL{
+		Scheme:   "cdp",
+		Host:     "local",
+		RawQuery: "user_data_dir=x&profile=P1&proxy=" + url.QueryEscape("http://user:pass@h:1"),
+	})
+	require.NoError(t, err)
+	assert.True(t, d.(*driver).shared)
+	assert.Equal(t, "http://user:pass@h:1", d.(*driver).proxy)
 }
