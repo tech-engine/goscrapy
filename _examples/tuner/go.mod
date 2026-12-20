@@ -2,7 +2,7 @@ module tuner
 
 go 1.26.0
 
-require github.com/tech-engine/goscrapy v1.10.1
+require github.com/tech-engine/goscrapy v1.11.0
 
 require (
 	charm.land/bubbletea/v2 v2.4.1 // indirect

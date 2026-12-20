@@ -17,6 +17,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"github.com/tech-engine/goscrapy/browser"
+	"github.com/tech-engine/goscrapy/browser/browsertest"
 	"github.com/tech-engine/goscrapy/pkg/core"
 	"github.com/tech-engine/goscrapy/pkg/downloader"
 	"github.com/tech-engine/goscrapy/pkg/executor"
@@ -688,7 +689,7 @@ func TestClearanceTimes(t *testing.T) {
 func TestClearanceRenders(t *testing.T) {
 	s, name := newPassSolver(t)
 
-	srv := httptest.NewServer(http.HandlerFunc(s.serve))
+	srv := browsertest.NewServer(http.HandlerFunc(s.serve))
 	t.Cleanup(srv.Close)
 
 	p, err := browser.Open("cdp://local")
