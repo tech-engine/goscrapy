@@ -80,7 +80,7 @@ var proxySchemes = []string{"http", "https", "socks4", "socks5"}
 var globEscaper = strings.NewReplacer(`\`, `\\`, `?`, `\?`)
 
 // how long Close waits for Chrome to close and write its profile before it kills it
-const closeTimeout = 10 * time.Second
+const closeTimeout = 30 * time.Second
 
 type driver struct {
 	// a remote browser's address, empty for a local one
