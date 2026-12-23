@@ -24,6 +24,7 @@ import (
 	cdpbrowser "github.com/chromedp/cdproto/browser"
 	cdproto "github.com/chromedp/cdproto/cdp"
 	"github.com/chromedp/cdproto/network"
+	"github.com/chromedp/cdproto/target"
 	"github.com/chromedp/chromedp"
 	"github.com/chromedp/chromedp/remote"
 	"github.com/stretchr/testify/assert"
@@ -119,6 +120,41 @@ func TestSandboxOff(t *testing.T) {
 	res, err := cdproto.Call(t.Context(), chromedp.FromContext(b.(*backend).ctx).Browser, cdpbrowser.GetBrowserCommandLine, cdproto.Empty{})
 	require.NoError(t, err)
 	assert.Contains(t, res.Arguments, "--no-sandbox")
+}
+
+// a page starts none of Chrome's built-in background extensions
+func TestNoComponentExtensions(t *testing.T) {
+	srv := browsertest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "text/html; charset=utf-8")
+		fmt.Fprint(w, "<p>hi</p>")
+	}))
+	defer srv.Close()
+
+	d, err := newLocal(&url.URL{
+		Scheme: "cdp",
+		Host:   "local",
+	})
+	require.NoError(t, err)
+
+	b, err := d.Open(t.Context())
+	if core.IsPermanent(err) {
+		t.Skipf("no browser: %v", err)
+	}
+	require.NoError(t, err)
+	defer b.Close()
+
+	p, err := b.NewPage(t.Context(), browser.PageOptions{})
+	require.NoError(t, err)
+	defer p.Close()
+
+	_, err = p.Navigate(t.Context(), http.MethodGet, srv.URL, nil, nil)
+	require.NoError(t, err)
+
+	res, err := cdproto.Call(t.Context(), chromedp.FromContext(b.(*backend).ctx).Browser, target.GetTargets, target.GetTargetsParams{})
+	require.NoError(t, err)
+	for _, ti := range res.TargetInfos {
+		assert.NotEqual(t, "service_worker", ti.Type, ti.URL)
+	}
 }
 
 // a profile keeps its cookies between runs, the next run's jar gets them from it

@@ -103,6 +103,8 @@ func newLocal(dsn *url.URL) (browser.Driver, error) {
 	}
 
 	d := &driver{opts: slices.Clone(chromedp.DefaultExecAllocatorOptions[:])}
+	// Chrome's built-in background extensions add processes with every browser context and slow down closing
+	d.opts = append(d.opts, chromedp.Flag("disable-component-extensions-with-background-pages", true))
 	var dir, profile string
 	for key, values := range query {
 		value := values[len(values)-1]
