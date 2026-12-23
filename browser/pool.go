@@ -78,6 +78,8 @@ type Pool struct {
 	// a retired shared browser that's still open, the next one waits for it to close, they can't both
 	// hold its profile
 	closing *backend
+	// a retired browser closing in the background, only one at a time so they don't pile up
+	shutting *backend
 
 	rendered atomic.Uint64
 	failed   atomic.Uint64
@@ -655,9 +657,16 @@ func (p *Pool) release(b *backend, s *session) {
 		s.used = p.uses
 	}
 	done := b.retired && b.inflight == 0
+	// close it in the background so the render doesn't wait, Close waits for it
+	background := done && !p.closed && p.shutting == nil
+	if background {
+		p.shutting = b
+		go p.shut(b)
+	}
 	p.mu.Unlock()
 
-	if done {
+	// Close already returned or another one is still closing, close it here
+	if done && !background {
 		p.shut(b)
 	}
 }
@@ -673,6 +682,9 @@ func (p *Pool) shut(b *backend) error {
 	if p.closing == b {
 		p.closing = nil
 	}
+	if p.shutting == b {
+		p.shutting = nil
+	}
 	p.mu.Unlock()
 
 	b.closeErr = err
@@ -681,7 +693,8 @@ func (p *Pool) shut(b *backend) error {
 }
 
 // Close closes the browser, a page still rendering closes it when done. A shared browser's Close waits
-// for that, its profile is free and has its cookies once Close returned.
+// for that, its profile is free and has its cookies once Close returned. It also waits for a retired
+// browser that's still closing.
 func (p *Pool) Close() error {
 	p.mu.Lock()
 	p.closed = true
@@ -697,18 +710,22 @@ func (p *Pool) Close() error {
 		}
 	}
 	wait := p.closing
+	shutting := p.shutting
 	p.mu.Unlock()
 
-	if b != nil {
-		return p.shut(b)
+	var err error
+	switch {
+	case b != nil:
+		err = p.shut(b)
+	case wait != nil:
+		<-wait.done
+		err = wait.closeErr
 	}
 
-	if wait == nil {
-		return nil
+	if shutting != nil {
+		<-shutting.done
 	}
-
-	<-wait.done
-	return wait.closeErr
+	return err
 }
 
 var _ downloader.IConcurrencyLimiter = (*Pool)(nil)

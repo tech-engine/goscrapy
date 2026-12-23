@@ -53,6 +53,8 @@ type fakeDriver struct {
 	maxActive int
 	// runs on every page call, to block or fail it
 	hook func(ctx context.Context, call string) error
+	// runs when a backend closes, to block it
+	onClose func()
 	// pages with only the PageDriver methods, like a driver older than InitScripter and URLBlocker
 	basic bool
 	// what Document fails with
@@ -155,12 +157,35 @@ func (b *fakeBackend) EndSession(ctx context.Context, session string) error {
 }
 
 func (b *fakeBackend) Close() error {
+	if b.d.onClose != nil {
+		b.d.onClose()
+	}
+
+	// read it before closed is set, a test changes it right after
+	err := b.d.closeErr
 	b.closed.Store(true)
-	return b.d.closeErr
+	return err
 }
 
 func (b *fakeBackend) Shared() bool {
 	return b.d.shared
+}
+
+// waitClosed waits until all the browsers are closed, retired ones close in the background
+func (d *fakeDriver) waitClosed(t *testing.T) {
+	t.Helper()
+
+	require.Eventually(t, func() bool {
+		d.mu.Lock()
+		defer d.mu.Unlock()
+
+		for _, b := range d.backends {
+			if !b.closed.Load() {
+				return false
+			}
+		}
+		return true
+	}, time.Second, time.Millisecond)
 }
 
 var fakeResponses = []Captured{
@@ -823,7 +848,7 @@ func TestRetireAfter(t *testing.T) {
 	}
 
 	require.Len(t, d.backends, 2)
-	assert.True(t, d.backends[0].closed.Load())
+	require.Eventually(t, d.backends[0].closed.Load, time.Second, time.Millisecond)
 	assert.False(t, d.backends[1].closed.Load())
 
 	require.NoError(t, p.Close())
@@ -832,6 +857,85 @@ func TestRetireAfter(t *testing.T) {
 	_, err := send(t.Context(), p, Render(newRequest()))
 	assert.ErrorIs(t, err, errClosed)
 	assert.True(t, core.IsPermanent(err))
+}
+
+// a retired browser closes in the background, Close waits for it
+func TestRetireClosesInBackground(t *testing.T) {
+	closing, unblock := make(chan struct{}), make(chan struct{})
+	d := &fakeDriver{
+		onClose: func() {
+			close(closing)
+			<-unblock
+		},
+	}
+	p := New(d, &Options{RetireAfter: 1})
+
+	sent := make(chan error)
+	go func() {
+		_, err := send(t.Context(), p, Render(newRequest()))
+		sent <- err
+	}()
+	<-closing
+
+	select {
+	case err := <-sent:
+		require.NoError(t, err)
+	case <-time.After(5 * time.Second):
+		t.Fatal("the render waited for its browser to close")
+	}
+
+	closed := make(chan error)
+	go func() {
+		closed <- p.Close()
+	}()
+
+	select {
+	case <-closed:
+		t.Fatal("Close returned before the retired browser closed")
+	case <-time.After(50 * time.Millisecond):
+	}
+
+	close(unblock)
+	require.NoError(t, <-closed)
+	assert.True(t, d.backends[0].closed.Load())
+}
+
+// only one browser closes in the background, the next retired one closes in its render
+func TestRetireClosesOneInBackground(t *testing.T) {
+	closing, unblock := make(chan struct{}), make(chan struct{})
+	var closes atomic.Int32
+	d := &fakeDriver{
+		onClose: func() {
+			if closes.Add(1) == 1 {
+				close(closing)
+				<-unblock
+			}
+		},
+	}
+	p := New(d, &Options{RetireAfter: 1})
+
+	sent := make(chan error)
+	go func() {
+		_, err := send(t.Context(), p, Render(newRequest()))
+		sent <- err
+	}()
+
+	select {
+	case err := <-sent:
+		require.NoError(t, err)
+	case <-time.After(5 * time.Second):
+		t.Fatal("the render waited for its browser to close")
+	}
+	<-closing
+
+	_, err := send(t.Context(), p, Render(newRequest()))
+	require.NoError(t, err)
+	assert.False(t, d.backends[0].closed.Load())
+	assert.True(t, d.backends[1].closed.Load())
+
+	close(unblock)
+	require.NoError(t, p.Close())
+	assert.True(t, d.backends[0].closed.Load())
 }
 
 // a browser that isn't shared opens while the retired one renders
@@ -886,6 +990,44 @@ func TestCloseWhileRendering(t *testing.T) {
 	assert.False(t, d.backends[0].closed.Load())
 
 	close(unblock)
+	require.NoError(t, <-done)
+	assert.True(t, d.backends[0].closed.Load())
+}
+
+// after Close returned, the last page closes the browser before it returns
+func TestCloseWhileRenderingCloses(t *testing.T) {
+	started, unblock, shut := make(chan struct{}), make(chan struct{}), make(chan struct{})
+	d := &fakeDriver{
+		hook: func(ctx context.Context, call string) error {
+			if call == "html" {
+				close(started)
+				<-unblock
+			}
+			return nil
+		},
+		onClose: func() {
+			<-shut
+		},
+	}
+	p := New(d, nil)
+
+	done := make(chan error)
+	go func() {
+		_, err := send(t.Context(), p, Render(newRequest()))
+		done <- err
+	}()
+
+	<-started
+	require.NoError(t, p.Close())
+	close(unblock)
+
+	select {
+	case <-done:
+		t.Fatal("the page returned before its browser closed")
+	case <-time.After(50 * time.Millisecond):
+	}
+
+	close(shut)
 	require.NoError(t, <-done)
 	assert.True(t, d.backends[0].closed.Load())
 }
@@ -2792,6 +2934,7 @@ func TestSharedRestartUnclean(t *testing.T) {
 	plain(t, rt, "", "http://example.com/", "pref=2; Path=/; Expires="+expires)
 
 	// the jar's all go in again before the page, which ends up on /far. This one closes cleanly.
+	d.waitClosed(t)
 	d.closeErr = nil
 	resp, err := send(t.Context(), rt, Steps().Run(navigateFar).Render(newRequest()))
 	require.NoError(t, err)
@@ -2906,6 +3049,7 @@ func TestSharedRestartUncleanRefused(t *testing.T) {
 					Expires: later,
 				}, false)
 			}
+			d.waitClosed(t)
 			d.closeErr = nil
 			plain(t, rt, "", "http://example.com/", "ref=refused; Path=/; Expires="+expires)
 
@@ -2940,6 +3084,7 @@ func TestSharedRestartUncleanRetry(t *testing.T) {
 
 			// killed before it saved far, the next one fails to restore it and closes cleanly
 			d.profile.del("far")
+			d.waitClosed(t)
 			d.closeErr = nil
 			var failed atomic.Bool
 			d.hook = func(ctx context.Context, call string) error {
@@ -2974,6 +3119,7 @@ func TestSharedRestartUncleanPermanent(t *testing.T) {
 
 	// killed before it saved sid, the browser won't take far's URL. This one closes cleanly.
 	d.profile.del("sid")
+	d.waitClosed(t)
 	d.closeErr = nil
 	d.hook = func(ctx context.Context, call string) error {
 		if call == "set_cookies http://example.com/far" || strings.Contains(call, "https://example.com/far") {
@@ -3048,6 +3194,7 @@ func TestSharedRestartUncleanJarless(t *testing.T) {
 	// killed before it saved far. The render without the jar fails before it reads the cookies, and closes
 	// cleanly.
 	d.profile.del("far")
+	d.waitClosed(t)
 	d.closeErr = nil
 	d.hook = func(ctx context.Context, call string) error {
 		if call == "wait_visible .busy" {

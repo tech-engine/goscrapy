@@ -80,7 +80,7 @@ var proxySchemes = []string{"http", "https", "socks4", "socks5"}
 var globEscaper = strings.NewReplacer(`\`, `\\`, `?`, `\?`)
 
 // how long Close waits for Chrome to close and write its profile before it kills it
-const closeTimeout = 10 * time.Second
+const closeTimeout = 30 * time.Second
 
 type driver struct {
 	// a remote browser's address, empty for a local one
@@ -103,6 +103,8 @@ func newLocal(dsn *url.URL) (browser.Driver, error) {
 	}
 
 	d := &driver{opts: slices.Clone(chromedp.DefaultExecAllocatorOptions[:])}
+	// Chrome's built-in background extensions add processes with every browser context and slow down closing
+	d.opts = append(d.opts, chromedp.Flag("disable-component-extensions-with-background-pages", true))
 	var dir, profile string
 	for key, values := range query {
 		value := values[len(values)-1]

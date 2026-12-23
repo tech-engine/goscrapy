@@ -3,11 +3,11 @@ module github.com/tech-engine/goscrapy/browser/cdp
 go 1.26.0
 
 require (
-	github.com/chromedp/cdproto v0.162.4
+	github.com/chromedp/cdproto v0.162.6
 	github.com/chromedp/chromedp v0.24.8
 	github.com/stretchr/testify v1.12.1
-	github.com/tech-engine/goscrapy v1.11.0
-	github.com/tech-engine/goscrapy/browser v0.12.0
+	github.com/tech-engine/goscrapy v1.11.1
+	github.com/tech-engine/goscrapy/browser v0.12.1
 	golang.org/x/net v0.65.0
 )
 
