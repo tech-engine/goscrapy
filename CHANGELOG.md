@@ -8,6 +8,10 @@ GoScrapy follows [semver](https://semver.org). While we are on v0.x, a minor rel
 
 From v1.0.0 onwards, everything exported outside `internal/` stays backward compatible until v2. The `_examples`, log messages and the TUI layout aren't covered by this.
 
+## v1.11.3 (2026-12-24)
+
+- Fixed `Css` and `gos_css` matching nothing for a selector list, e.g. `resp.Css("h1, h2")`.
+
 ## v1.11.2 (2026-12-24)
 
 - Fixed gosm tags with an `@` inside the selector mapping to nothing, e.g. `gos_css:"a[href*='@']"` or `gos_xpath:"//a/@href"`.
