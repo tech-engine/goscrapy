@@ -8,6 +8,11 @@ GoScrapy follows [semver](https://semver.org). While we are on v0.x, a minor rel
 
 From v1.0.0 onwards, everything exported outside `internal/` stays backward compatible until v2. The `_examples`, log messages and the TUI layout aren't covered by this.
 
+## v1.11.2 (2026-12-24)
+
+- Fixed gosm tags with an `@` inside the selector mapping to nothing, e.g. `gos_css:"a[href*='@']"` or `gos_xpath:"//a/@href"`.
+- Bumped x/ansi to v0.12.2 and gjson to v1.22.1.
+
 ## v1.11.1 (2026-12-20)
 
 - Fixed MultiCookieJar and PersistentCookieJar dropping the cookies of a host with a non ASCII label and an underscore, e.g. `my_host.bücher.example`, or a label like `-a` or `ab--cd`.
