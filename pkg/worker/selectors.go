@@ -4,16 +4,13 @@ import (
 	"bytes"
 	"io"
 	"strings"
-	"sync"
 
 	"github.com/andybalholm/cascadia"
 	"github.com/antchfx/htmlquery"
+	"github.com/tech-engine/goscrapy/internal/css"
 	"github.com/tech-engine/goscrapy/pkg/core"
 	"golang.org/x/net/html"
 )
-
-// cache for css selectors.
-var cssCache sync.Map
 
 type Selectors []*html.Node
 
@@ -34,18 +31,11 @@ func NewSelectorFromBytes(data []byte) (Selectors, error) {
 	return Selectors([]*html.Node{root}), nil
 }
 
-// Css selector - select element by id, class, nodename etc.
+// Css selector - select element by id, class, nodename etc, a list like "h1, h2" selects any of them in page order.
 func (nodes Selectors) Css(selector string) core.ISelector {
-	var sel cascadia.Sel
-	if cached, ok := cssCache.Load(selector); ok {
-		sel = cached.(cascadia.Sel)
-	} else {
-		parsed, err := cascadia.ParseWithPseudoElement(selector)
-		if err != nil {
-			return Selectors([]*html.Node{})
-		}
-		sel = parsed
-		cssCache.Store(selector, sel)
+	sel, err := css.Compile(selector)
+	if err != nil {
+		return Selectors([]*html.Node{})
 	}
 
 	selected := make(Selectors, 0, len(nodes))

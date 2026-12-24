@@ -199,6 +199,23 @@ func TestMap_CSS_AtInSelector(t *testing.T) {
 	assert.Equal(t, "dyn", r.Dynamic)
 }
 
+func TestMap_CSS_SelectorList(t *testing.T) {
+	type Record struct {
+		Links   []string `gos_css:"a.web, a.mail"`
+		Hrefs   []string `gos_css:"a.web, a.mail@href"`
+		Classes []string `gos_css:"a[href*=\"@\"], p@class"`
+		First   string   `gos_css:"p, a"`
+	}
+
+	var r Record
+	err := Map(NewMockResponse(atHTML), &r)
+	assert.NoError(t, err)
+	assert.Equal(t, []string{"Email", "Web"}, r.Links)
+	assert.Equal(t, []string{"mailto:me@example.com", "https://example.com"}, r.Hrefs)
+	assert.Equal(t, []string{"mail", "apos"}, r.Classes)
+	assert.Equal(t, "Email", r.First)
+}
+
 func TestMap_XPath_AttributeStep(t *testing.T) {
 	type Record struct {
 		Links     []string `gos_xpath:"//a/@href"`
@@ -298,6 +315,26 @@ func TestParseAttrCSS(t *testing.T) {
 			tag:  "svg@viewBox",
 			sel:  "svg",
 			attr: "viewBox",
+		},
+		{
+			tag:  "a.mail, a.web",
+			sel:  "a.mail, a.web",
+			attr: "",
+		},
+		{
+			tag:  "a.mail, a.web@href",
+			sel:  "a.mail, a.web",
+			attr: "href",
+		},
+		{
+			tag:  `a[href*="@"], p`,
+			sel:  `a[href*="@"], p`,
+			attr: "",
+		},
+		{
+			tag:  `a[href*="@"], p@class`,
+			sel:  `a[href*="@"], p`,
+			attr: "class",
 		},
 	}
 
@@ -451,6 +488,9 @@ func TestParseAttr_RoundTrip(t *testing.T) {
 		"p:matches(It's)",
 		"[class#=it's]",
 		"a/*@x*/b",
+		"h1, h2",
+		`a[href*="@"], p`,
+		"a:not(.x, .y)",
 	}
 	xpath := []string{
 		"//h1",

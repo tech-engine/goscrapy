@@ -7,7 +7,7 @@ import (
 	"strings"
 	"sync"
 
-	"github.com/andybalholm/cascadia"
+	"github.com/tech-engine/goscrapy/internal/css"
 	"github.com/tech-engine/goscrapy/pkg/core"
 	"github.com/tidwall/gjson"
 )
@@ -311,7 +311,7 @@ func getGJSON(source any, path string) (gjson.Result, bool) {
 // split "selector@attr" into (selector, attr)
 func parseAttrCSS(tag string) (string, string) {
 	// css has no @ outside strings, escapes and comments, a tag that parses is all selector
-	if _, err := cascadia.ParseWithPseudoElement(tag); err == nil {
+	if _, err := css.Compile(tag); err == nil {
 		return tag, ""
 	}
 
