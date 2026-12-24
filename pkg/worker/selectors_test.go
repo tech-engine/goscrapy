@@ -54,3 +54,58 @@ func TestSelectors(t *testing.T) {
 	assert.Empty(t, noXpathElements, "expected element=0, got=%s", len(noXpathElements))
 
 }
+
+func TestSelectorsCssList(t *testing.T) {
+	html := `
+	<html>
+		<body>
+			<h1>Title</h1>
+			<p class="intro">Intro</p>
+			<a href="/1">One</a>
+			<div id="main">
+				<h2>Sub</h2>
+				<p>Body</p>
+			</div>
+		</body>
+	</html>
+	`
+
+	selector, err := NewSelector(strings.NewReader(html))
+
+	assert.NoError(t, err)
+
+	tests := []struct {
+		selector string
+		want     []string
+	}{
+		{
+			// page order, not list order
+			selector: "p.intro, h1",
+			want:     []string{"Title", "Intro"},
+		},
+		{
+			// a node matched twice is listed once
+			selector: "p, p.intro",
+			want:     []string{"Intro", "Body"},
+		},
+		{
+			selector: "h1 ,a",
+			want:     []string{"Title", "One"},
+		},
+		{
+			selector: "p.box, h2",
+			want:     []string{"Sub"},
+		},
+		{
+			selector: "h1,",
+			want:     []string{},
+		},
+	}
+
+	for _, tt := range tests {
+		assert.Equal(t, tt.want, selector.Css(tt.selector).Text(), tt.selector)
+	}
+
+	assert.Equal(t, []string{"Sub", "Body"}, selector.Css("h1, #main").Css("h2, p").Text())
+	assert.Equal(t, []string{"/1"}, selector.Css("h1, a").Attr("href"))
+}
