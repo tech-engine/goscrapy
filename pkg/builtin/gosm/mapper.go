@@ -7,6 +7,7 @@ import (
 	"strings"
 	"sync"
 
+	"github.com/andybalholm/cascadia"
 	"github.com/tech-engine/goscrapy/pkg/core"
 	"github.com/tidwall/gjson"
 )
@@ -309,21 +310,76 @@ func getGJSON(source any, path string) (gjson.Result, bool) {
 
 // split "selector@attr" into (selector, attr)
 func parseAttrCSS(tag string) (string, string) {
+	// css has no @ outside strings, escapes and comments, a tag that parses is all selector
+	if _, err := cascadia.ParseWithPseudoElement(tag); err == nil {
+		return tag, ""
+	}
+
 	if i := strings.LastIndex(tag, "@"); i > 0 {
-		return tag[:i], tag[i+1:]
+		return tag[:i], strings.TrimSpace(tag[i+1:])
 	}
 	return tag, ""
 }
 
-// split "xpath@attr" safely (avoids @ in predicates)
+// split "xpath@attr" into (xpath, attr), an @ after / ( [ , | or :: is xpath's own attribute step
 func parseAttrXPath(tag string) (string, string) {
-	lastBracket := strings.LastIndex(tag, "]")
-	searchFrom := lastBracket + 1
-	if i := strings.Index(tag[searchFrom:], "@"); i >= 0 {
-		pos := searchFrom + i
-		return tag[:pos], tag[pos+1:]
+	i := lastTopLevelAt(tag)
+	if i <= 0 || !endsStep(tag[:i]) {
+		return tag, ""
 	}
-	return tag, ""
+
+	return tag[:i], strings.TrimSpace(tag[i+1:])
+}
+
+// index of the last @ outside quotes, brackets and parens, -1 if there's none
+func lastTopLevelAt(s string) int {
+	at := -1
+	depth := 0
+	var quote byte
+
+	for i := range len(s) {
+		c := s[i]
+		switch {
+		case quote != 0:
+			// xpath literals have no escapes
+			if c == quote {
+				quote = 0
+			}
+		case c == '\'' || c == '"':
+			quote = c
+		case c == '[' || c == '(':
+			depth++
+		case c == ']' || c == ')':
+			// a stray closer is left to the engine
+			if depth > 0 {
+				depth--
+			}
+		case c == '@' && depth == 0:
+			at = i
+		}
+	}
+
+	return at
+}
+
+// reports whether s ends with a name, ] ) or *, the end of a step
+func endsStep(s string) bool {
+	s = strings.TrimRight(s, " \t\r\n")
+	if s == "" {
+		return false
+	}
+
+	c := s[len(s)-1]
+	switch {
+	case c >= 'a' && c <= 'z', c >= 'A' && c <= 'Z', c >= '0' && c <= '9':
+		return true
+	case c == '_', c == '-', c == '.', c >= 0x80:
+		return true
+	case c == ']', c == ')', c == '*':
+		return true
+	}
+
+	return false
 }
 
 func getCSS(source any, selector string, attr string) ([]string, bool) {

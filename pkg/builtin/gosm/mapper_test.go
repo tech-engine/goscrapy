@@ -165,6 +165,374 @@ func TestMap_Attribute_Missing(t *testing.T) {
 	assert.Empty(t, r.NoSelector)
 }
 
+var atHTML = `
+<html>
+	<body>
+		<a class="mail" href="mailto:me@example.com" title="Mail me">Email</a>
+		<a class="web" href="https://example.com" :href="dyn">Web</a>
+		<p id="user@home" class="apos">It's here</p>
+		<ul class="list">
+			<li>One</li>
+		</ul>
+	</body>
+</html>
+`
+
+func TestMap_CSS_AtInSelector(t *testing.T) {
+	type Record struct {
+		Mail      string `gos_css:"a[href*=\"@\"]"`
+		MailTitle string `gos_css:"a[href*=\"@\"]@title"`
+		NotMail   string `gos_css:"a:not([href*=\"@\"])"`
+		Home      string `gos_css:"#user\\@home"`
+		Apos      string `gos_css:"p:matches(It's)@class"`
+		Dynamic   string `gos_css:"a.web@:href"`
+	}
+
+	var r Record
+	err := Map(NewMockResponse(atHTML), &r)
+	assert.NoError(t, err)
+	assert.Equal(t, "Email", r.Mail)
+	assert.Equal(t, "Mail me", r.MailTitle)
+	assert.Equal(t, "Web", r.NotMail)
+	assert.Equal(t, "It's here", r.Home)
+	assert.Equal(t, "apos", r.Apos)
+	assert.Equal(t, "dyn", r.Dynamic)
+}
+
+func TestMap_XPath_AttributeStep(t *testing.T) {
+	type Record struct {
+		Links     []string `gos_xpath:"//a/@href"`
+		Web       string   `gos_xpath:"//a[@class='web']/@href"`
+		MailTitle string   `gos_xpath:"//a[contains(@href,'@')]@title"`
+		Dynamic   string   `gos_xpath:"//a[@class='web']@:href"`
+		List      string   `gos_xpath:"//li/..@class"`
+	}
+
+	var r Record
+	err := Map(NewMockResponse(atHTML), &r)
+	assert.NoError(t, err)
+	assert.Equal(t, []string{"mailto:me@example.com", "https://example.com"}, r.Links)
+	assert.Equal(t, "https://example.com", r.Web)
+	assert.Equal(t, "Mail me", r.MailTitle)
+	assert.Equal(t, "dyn", r.Dynamic)
+	assert.Equal(t, "list", r.List)
+}
+
+func TestParseAttrCSS(t *testing.T) {
+	tests := []struct {
+		tag  string
+		sel  string
+		attr string
+	}{
+		{
+			tag:  "h1",
+			sel:  "h1",
+			attr: "",
+		},
+		{
+			tag:  "article.product_pod h3 a@href",
+			sel:  "article.product_pod h3 a",
+			attr: "href",
+		},
+		{
+			tag:  "a @href",
+			sel:  "a ",
+			attr: "href",
+		},
+		{
+			tag:  "a@ href ",
+			sel:  "a",
+			attr: "href",
+		},
+		{
+			tag:  "a@",
+			sel:  "a",
+			attr: "",
+		},
+		{
+			tag:  "@href",
+			sel:  "@href",
+			attr: "",
+		},
+		{
+			tag:  `a[href*="@"]`,
+			sel:  `a[href*="@"]`,
+			attr: "",
+		},
+		{
+			tag:  `a[href*="@"]@title`,
+			sel:  `a[href*="@"]`,
+			attr: "title",
+		},
+		{
+			tag:  `#user\@home`,
+			sel:  `#user\@home`,
+			attr: "",
+		},
+		{
+			tag:  "a/*@x*/b",
+			sel:  "a/*@x*/b",
+			attr: "",
+		},
+		{
+			tag:  "p:matches(It's)@class",
+			sel:  "p:matches(It's)",
+			attr: "class",
+		},
+		{
+			tag:  "[class#=it's]@class",
+			sel:  "[class#=it's]",
+			attr: "class",
+		},
+		{
+			tag:  "a.web@:href",
+			sel:  "a.web",
+			attr: ":href",
+		},
+		{
+			tag:  "img@[src]",
+			sel:  "img",
+			attr: "[src]",
+		},
+		{
+			tag:  "svg@viewBox",
+			sel:  "svg",
+			attr: "viewBox",
+		},
+	}
+
+	for _, tt := range tests {
+		sel, attr := parseAttrCSS(tt.tag)
+		assert.Equal(t, tt.sel, sel, tt.tag)
+		assert.Equal(t, tt.attr, attr, tt.tag)
+	}
+}
+
+func TestParseAttrXPath(t *testing.T) {
+	tests := []struct {
+		tag  string
+		sel  string
+		attr string
+	}{
+		{
+			tag:  "//p[@class='instock availability']",
+			sel:  "//p[@class='instock availability']",
+			attr: "",
+		},
+		{
+			tag:  "//a[@class='title']@href",
+			sel:  "//a[@class='title']",
+			attr: "href",
+		},
+		{
+			tag:  "//a@href",
+			sel:  "//a",
+			attr: "href",
+		},
+		{
+			tag:  "(//a)[1]@href",
+			sel:  "(//a)[1]",
+			attr: "href",
+		},
+		{
+			tag:  "//*@href",
+			sel:  "//*",
+			attr: "href",
+		},
+		{
+			tag:  "//li/..@class",
+			sel:  "//li/..",
+			attr: "class",
+		},
+		{
+			tag:  "//café@data-c",
+			sel:  "//café",
+			attr: "data-c",
+		},
+		{
+			tag:  "//a @ href ",
+			sel:  "//a ",
+			attr: "href",
+		},
+		{
+			tag:  "//a@",
+			sel:  "//a",
+			attr: "",
+		},
+		{
+			tag:  "//a[contains(@href,'@')]",
+			sel:  "//a[contains(@href,'@')]",
+			attr: "",
+		},
+		{
+			tag:  `//a[.="it's"]@title`,
+			sel:  `//a[.="it's"]`,
+			attr: "title",
+		},
+		{
+			tag:  `//a[.="["]@title`,
+			sel:  `//a[.="["]`,
+			attr: "title",
+		},
+		{
+			tag:  "//a[contains(.,')')]@title",
+			sel:  "//a[contains(.,')')]",
+			attr: "title",
+		},
+		{
+			tag:  "//a[@class='web']@:href",
+			sel:  "//a[@class='web']",
+			attr: ":href",
+		},
+		{
+			tag:  "//a/@href",
+			sel:  "//a/@href",
+			attr: "",
+		},
+		{
+			tag:  "//a[@class='web']/ @href",
+			sel:  "//a[@class='web']/ @href",
+			attr: "",
+		},
+		{
+			tag:  "//@href",
+			sel:  "//@href",
+			attr: "",
+		},
+		{
+			tag:  "@href",
+			sel:  "@href",
+			attr: "",
+		},
+		{
+			tag:  "//a | @title",
+			sel:  "//a | @title",
+			attr: "",
+		},
+		{
+			tag:  "count(//a/@href)",
+			sel:  "count(//a/@href)",
+			attr: "",
+		},
+		{
+			tag:  "//a]@href",
+			sel:  "//a]",
+			attr: "href",
+		},
+		{
+			tag:  "//a[1@href",
+			sel:  "//a[1@href",
+			attr: "",
+		},
+		{
+			tag:  "//a'@href",
+			sel:  "//a'@href",
+			attr: "",
+		},
+	}
+
+	for _, tt := range tests {
+		sel, attr := parseAttrXPath(tt.tag)
+		assert.Equal(t, tt.sel, sel, tt.tag)
+		assert.Equal(t, tt.attr, attr, tt.tag)
+	}
+}
+
+// a selector stays whole, and the selector with @attr splits back to it
+func TestParseAttr_RoundTrip(t *testing.T) {
+	css := []string{
+		"h1",
+		"article.product_pod h3 a",
+		"ul > li:nth-child(2n+1)",
+		`a[href*="@"]`,
+		"a[title='x@y']",
+		`#user\@home`,
+		`a:not([href*="@"])`,
+		"p:matches(It's)",
+		"[class#=it's]",
+		"a/*@x*/b",
+	}
+	xpath := []string{
+		"//h1",
+		"//a[@class='buy-link']",
+		"//a[contains(@href,'@')]",
+		`//a[.="it's"]`,
+		`//a[.="["]`,
+		"(//a)[1]",
+		"//li/..",
+		"//*",
+		"//café",
+		"//a | //p",
+		"//a/@href",
+	}
+	names := []string{
+		"href",
+		":href",
+		"data-id",
+		"viewBox",
+	}
+
+	for _, s := range css {
+		sel, attr := parseAttrCSS(s)
+		assert.Equal(t, s, sel, s)
+		assert.Empty(t, attr, s)
+
+		for _, name := range names {
+			sel, attr := parseAttrCSS(s + "@" + name)
+			assert.Equal(t, s, sel, s+"@"+name)
+			assert.Equal(t, name, attr, s+"@"+name)
+		}
+	}
+
+	for _, s := range xpath {
+		sel, attr := parseAttrXPath(s)
+		assert.Equal(t, s, sel, s)
+		assert.Empty(t, attr, s)
+
+		for _, name := range names {
+			sel, attr := parseAttrXPath(s + "@" + name)
+			assert.Equal(t, s, sel, s+"@"+name)
+			assert.Equal(t, name, attr, s+"@"+name)
+		}
+	}
+}
+
+// a split loses nothing, the tag is the selector, or the selector, @ and the attr
+func FuzzParseAttr(f *testing.F) {
+	seeds := []string{
+		"a@href",
+		`a[href*="@"]@title`,
+		`#user\@home`,
+		"//a/@href",
+		"//a[contains(@href,'@')]@title",
+		"//a]@href",
+		"@",
+		"a@ ",
+	}
+	for _, s := range seeds {
+		f.Add(s)
+	}
+
+	parsers := []func(string) (string, string){
+		parseAttrCSS,
+		parseAttrXPath,
+	}
+
+	f.Fuzz(func(t *testing.T, tag string) {
+		for _, parse := range parsers {
+			sel, attr := parse(tag)
+			if sel == tag {
+				assert.Empty(t, attr, tag)
+				continue
+			}
+
+			rest, ok := strings.CutPrefix(tag, sel+"@")
+			assert.True(t, ok, tag)
+			assert.Equal(t, strings.TrimSpace(rest), attr, tag)
+		}
+	})
+}
+
 func TestMap_JSON_ScalarTypes(t *testing.T) {
 	src := gjson.Parse(`{"name":"Alice","age":30,"score":98.5,"active":true}`)
 
