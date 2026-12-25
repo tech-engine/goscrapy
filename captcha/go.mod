@@ -4,7 +4,7 @@ go 1.26.0
 
 require (
 	github.com/stretchr/testify v1.12.1
-	github.com/tech-engine/goscrapy v1.11.1
+	github.com/tech-engine/goscrapy v1.11.3
 	github.com/tech-engine/goscrapy/browser v0.12.2
 	github.com/tech-engine/goscrapy/browser/cdp v0.10.2
 	golang.org/x/net v0.65.0
