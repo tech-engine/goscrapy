@@ -8,6 +8,11 @@ GoScrapy follows [semver](https://semver.org). While we are on v0.x, a minor rel
 
 From v1.0.0 onwards, everything exported outside `internal/` stays backward compatible until v2. The `_examples`, log messages and the TUI layout aren't covered by this.
 
+## v1.11.4 (2027-01-01)
+
+- Fixed retry waiting after its last attempt, and not backing off when a request is slow to fail.
+- Fixed `MaxRetries(255)` sending no request.
+
 ## v1.11.3 (2026-12-24)
 
 - Fixed `Css` and `gos_css` matching nothing for a selector list, e.g. `resp.Css("h1, h2")`.
