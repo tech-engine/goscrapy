@@ -98,7 +98,6 @@ func Retry(opts ...RetryOpts) func(http.RoundTripper) http.RoundTripper {
 				resp    *http.Response
 				err     error
 				retries uint8 = retryOpts.MaxRetries
-				i       uint8
 			)
 
 			if r, ok := core.ExtractCtxValue(req.Context(), "GOSMaxRetries").(uint8); ok {
@@ -110,11 +109,9 @@ func Retry(opts ...RetryOpts) func(http.RoundTripper) http.RoundTripper {
 				retries = 0
 			}
 
-			retries += 1
+			attempts := int(retries) + 1
 
-			timer := time.NewTimer(retryOpts.BaseDelay)
-
-			for i = 0; i < retries; i++ {
+			for i := range attempts {
 				if i > 0 && req.GetBody != nil {
 					body, err := req.GetBody()
 					if err != nil {
@@ -128,7 +125,7 @@ func Retry(opts ...RetryOpts) func(http.RoundTripper) http.RoundTripper {
 				resp, err = next.RoundTrip(req)
 
 				// call retry callback, if present
-				if i > 0 && retryOpts.Cb != nil && !retryOpts.Cb(req, i) {
+				if i > 0 && retryOpts.Cb != nil && !retryOpts.Cb(req, uint8(i)) {
 					break
 				}
 
@@ -137,41 +134,22 @@ func Retry(opts ...RetryOpts) func(http.RoundTripper) http.RoundTripper {
 					if core.IsPermanent(err) {
 						break
 					}
-
-					select {
-					case <-timer.C:
-						// calculate next delay
-						timer.Reset(time.Duration(int64(1)<<i) * retryOpts.BaseDelay)
-						continue
-					case <-req.Context().Done():
-						return nil, req.Context().Err()
-					}
+				} else if !slices.Contains(retryOpts.Codes, uint16(resp.StatusCode)) {
+					break
 				}
 
-				if !slices.Contains(retryOpts.Codes, uint16(resp.StatusCode)) {
+				if i == attempts-1 {
 					break
 				}
 
 				// response won't be returned, release it so the next attempt can reuse the connection
-				if i+1 < retries {
-					discardResponse(resp)
-					resp = nil
-				}
+				discardResponse(resp)
+				resp = nil
 
 				select {
-				case <-timer.C:
-					// calculate next delay
-					timer.Reset(time.Duration(int64(1)<<i) * retryOpts.BaseDelay)
+				case <-time.After(retryOpts.BaseDelay << i):
 				case <-req.Context().Done():
-					discardResponse(resp)
 					return nil, req.Context().Err()
-				}
-			}
-
-			if !timer.Stop() {
-				select {
-				case <-timer.C:
-				default:
 				}
 			}
 

@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
 	"github.com/tech-engine/goscrapy/pkg/core"
 	"github.com/tech-engine/goscrapy/pkg/middlewaremanager"
 )
@@ -362,4 +363,94 @@ func TestRetryReadsEnvWhenApplied(t *testing.T) {
 
 	assert.Nil(t, err, "error making request")
 	assert.Len(t, stub.bodies, 2)
+}
+
+func TestRetryMaxRetries255(t *testing.T) {
+	stub := &retryStubTransport{
+		status: http.StatusOK,
+	}
+	rt := Retry(RetryOpts{
+		MaxRetries: 255,
+	})(stub)
+
+	req, err := http.NewRequest("GET", "http://example.com", nil)
+	assert.Nil(t, err, "error creating http request")
+
+	resp, err := rt.RoundTrip(req)
+
+	assert.Nil(t, err, "error making request")
+	assert.NotNil(t, resp)
+	assert.Len(t, stub.bodies, 1)
+}
+
+func TestRetryNoWaitAfterLastAttempt(t *testing.T) {
+	for _, tc := range []struct {
+		err    error
+		status int
+	}{
+		{nil, http.StatusServiceUnavailable},
+		{errors.New("boom"), 0},
+	} {
+		rt := Retry(RetryOpts{
+			Codes:     []uint16{http.StatusServiceUnavailable},
+			BaseDelay: time.Hour,
+		})(middlewaremanager.MiddlewareFunc(func(*http.Request) (*http.Response, error) {
+			if tc.err != nil {
+				return nil, tc.err
+			}
+
+			return &http.Response{
+				StatusCode: http.StatusServiceUnavailable,
+				Body:       http.NoBody,
+			}, nil
+		}))
+
+		ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+		defer cancel()
+
+		ctx = core.InjectCtxValue(ctx, "GOSMaxRetries", uint8(0))
+		req, err := http.NewRequestWithContext(ctx, "GET", "http://example.com", nil)
+		assert.Nil(t, err, "error creating http request")
+
+		resp, err := rt.RoundTrip(req)
+
+		var status int
+		if resp != nil {
+			status = resp.StatusCode
+		}
+
+		assert.ErrorIs(t, err, tc.err)
+		assert.Equal(t, tc.status, status)
+	}
+}
+
+func TestRetryBackoff(t *testing.T) {
+	var starts, ends []time.Time
+
+	rt := Retry(RetryOpts{
+		MaxRetries: 3,
+		Codes:      []uint16{http.StatusServiceUnavailable},
+		BaseDelay:  20 * time.Millisecond,
+	})(middlewaremanager.MiddlewareFunc(func(*http.Request) (*http.Response, error) {
+		starts = append(starts, time.Now())
+		time.Sleep(30 * time.Millisecond)
+		ends = append(ends, time.Now())
+
+		return &http.Response{
+			StatusCode: http.StatusServiceUnavailable,
+			Body:       http.NoBody,
+		}, nil
+	}))
+
+	req, err := http.NewRequest("GET", "http://example.com", nil)
+	assert.Nil(t, err, "error creating http request")
+
+	_, err = rt.RoundTrip(req)
+
+	assert.Nil(t, err, "error making request")
+	require.Len(t, starts, 4)
+
+	for i := range 3 {
+		assert.GreaterOrEqual(t, starts[i+1].Sub(ends[i]), 20*time.Millisecond<<i)
+	}
 }
